@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.tcgstudio.kqrmvx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 9
-    versionName = "9.0"
+    versionCode = 11
+    versionName = "11.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
