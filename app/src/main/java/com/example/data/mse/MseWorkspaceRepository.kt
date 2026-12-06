@@ -871,6 +871,18 @@ class MseWorkspaceRepository(
         updated
     }
 
+    suspend fun updateStylingOption(optionKey: String, optionValue: String): MseSetArchive? =
+        withContext(Dispatchers.IO) {
+            val current = _archive.value ?: return@withContext null
+            pushUndoSnapshot()
+            val sheetKey = "${current.document.game}-${current.document.stylesheet}"
+            val updatedDoc = current.document.withStylingOptionUpdated(sheetKey, optionKey, optionValue)
+            val updated = current.copy(document = updatedDoc)
+            _archive.value = updated
+            _hasUnsavedChanges.value = true
+            updated
+        }
+
     suspend fun serializeCurrentArchiveBytes(): ByteArray? = withContext(Dispatchers.IO) {
         val current = _archive.value ?: return@withContext null
         MseSetParser.toArchiveBytes(current)

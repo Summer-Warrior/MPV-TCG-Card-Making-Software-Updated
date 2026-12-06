@@ -90,6 +90,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -119,7 +120,6 @@ import com.example.domain.frameworks.UniversalCardFramework
 import com.example.ui.CardRenderState
 import com.example.ui.editor.ArtCropDialog
 import com.example.ui.editor.CardFieldEditTarget
-import com.example.ui.editor.FieldEditorBottomSheet
 import com.example.ui.editor.PhysicalScaleMath
 import java.io.File
 import kotlin.math.roundToInt
@@ -206,9 +206,9 @@ fun CardsTabContent(
     val cardWidthDp = with(density) { physicalDim.widthPx.toDp() }
     val cardHeightDp = with(density) { physicalDim.heightPx.toDp() }
     val cardAspectRatio = if (styleSpec.cardWidthPx > 0 && styleSpec.cardHeightPx > 0) {
-        (styleSpec.cardWidthPx.toFloat() / styleSpec.cardHeightPx.toFloat()).coerceIn(0.55f, 0.85f)
+        (styleSpec.cardWidthPx.toFloat() / styleSpec.cardHeightPx.toFloat()).coerceIn(0.55f, 1.65f)
     } else {
-        (physicalDim.widthMm / physicalDim.heightMm).coerceIn(0.55f, 0.85f)
+        (physicalDim.widthMm / physicalDim.heightMm).coerceIn(0.55f, 1.65f)
     }
 
     var viewportScale by remember { mutableFloatStateOf(1.0f) }
@@ -381,6 +381,7 @@ fun CardsTabContent(
                                 setCode = archive.document.setInfo.setCode,
                                 embeddedArtBytes = embeddedArtBytes,
                                 customFontFamily = customCardFontFamily,
+                                activeFieldKey = activeFieldKeyFromTarget(editTarget),
                                 onFrameImageError = { frameLoadFailedForUrl = true },
                                 onTapField = { target -> editTarget = target },
                                 onTapArt = launchArtPicker,
@@ -700,6 +701,17 @@ fun CardsTabContent(
             }
         }
 
+        // ---- Live Non-Obscuring Desktop MSE2 Inline Field Editor Bar (Card stays 100% visible above) ----
+        editTarget?.let { target ->
+            MseInlineFieldEditorBar(
+                target = target,
+                card = activeCard,
+                onSelectTarget = { nextTarget -> editTarget = nextTarget },
+                onUpdateCardFields = onUpdateCardFields,
+                onDismiss = { editTarget = null },
+            )
+        }
+
         // ---- Collapsible Inline MSE Card List Panel on Compact Phones (~36% height) ----
         if (!isWideWorkbench && showInlineCardListOnCompact) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -710,6 +722,8 @@ fun CardsTabContent(
                 onAddBlankCard = onAddBlankCard,
                 onDuplicateCard = onDuplicateCard,
                 onDeleteCard = onDeleteCard,
+                onUpdateCardNotes = { notes -> onUpdateCardFields(mapOf("notes" to notes)) },
+                showCardNotesPane = false,
                 onExpandFullSheet = { showCardTableSheet = true },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -852,7 +866,7 @@ fun CardsTabContent(
         }
             } // end left Card Preview Column
 
-            // ---- Wide / Tablet / Landscape Docked Live MSE Card List Table (44% Split Pane) ----
+            // ---- Wide / Tablet / Landscape Docked Live MSE Card List Table + Card Notes Split Pane (44%) ----
             if (isWideWorkbench) {
                 VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 MseDockedCardListPanel(
@@ -862,6 +876,8 @@ fun CardsTabContent(
                     onAddBlankCard = onAddBlankCard,
                     onDuplicateCard = onDuplicateCard,
                     onDeleteCard = onDeleteCard,
+                    onUpdateCardNotes = { notes -> onUpdateCardFields(mapOf("notes" to notes)) },
+                    showCardNotesPane = true,
                     onExpandFullSheet = { showCardTableSheet = true },
                     modifier = Modifier
                         .weight(0.44f)
@@ -870,18 +886,6 @@ fun CardsTabContent(
             }
         } // end Row
     } // end BoxWithConstraints
-
-    // ---- Field Editor Bottom Sheet ----
-    editTarget?.let { target ->
-        FieldEditorBottomSheet(
-            target = target,
-            onDismiss = { editTarget = null },
-            onSaveFields = { updates ->
-                onUpdateCardFields(updates)
-                editTarget = null
-            },
-        )
-    }
 
     // ---- Aspect-Locked Artwork Cropper ----
     pendingCropUri?.let { uri ->
@@ -945,6 +949,7 @@ private fun RealUpstreamBaseFrameCompositor(
     setCode: String,
     embeddedArtBytes: ByteArray?,
     customFontFamily: FontFamily?,
+    activeFieldKey: String?,
     onFrameImageError: () -> Unit,
     onTapField: (CardFieldEditTarget) -> Unit,
     onTapArt: () -> Unit,
@@ -1024,7 +1029,7 @@ private fun RealUpstreamBaseFrameCompositor(
                         val bmp = (drawable as? BitmapDrawable)?.bitmap
                         val w = bmp?.width ?: drawable.intrinsicWidth
                         val h = bmp?.height ?: drawable.intrinsicHeight
-                        if (!MseTemplateCatalogRepository.isValidPortraitCardDimensions(w, h)) {
+                        if (!MseTemplateCatalogRepository.isValidCardDimensions(w, h, expectLandscape = styleSpec.isLandscape)) {
                             loadedFrameBitmap = null
                             onFrameImageError()
                         } else {
@@ -1111,35 +1116,23 @@ private fun RealUpstreamBaseFrameCompositor(
                         }
                     }
                 } else {
-                    // Strictly NO default artwork: clean subtle transparent tap area only
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.28f))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AddPhotoAlternate,
-                            contentDescription = null,
-                            tint = Color(0xFFF5F5F5).copy(alpha = 0.88f),
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.tap_to_add_artwork),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFF5F5F5).copy(alpha = 0.88f),
-                        )
-                    }
+                    // Strictly NO default artwork and ZERO dark pill clutter over authentic MSE frames:
+                    // Clean transparent tap window — tapping anywhere in the art frame opens Photo Picker + Cropper.
+                    Spacer(modifier = Modifier.fillMaxSize())
                 }
             }
         }
 
-        // Layer 4: Core Visible Card Fields Only — Guaranteed High-Contrast Text (NEVER black-on-black)
+        // Layer 4: Core Visible Card Fields Only — Authentic MSE Typography, Real P/T Box Overlay & Clean Focus Box
         val textHitboxes = remember(effectiveHitboxes, styleSpec.game) {
             prepareOverlayTextHitboxes(effectiveHitboxes, styleSpec.game)
         }
+        val ptBoxModel: Any? = remember(variant.ptBoxLocalFilePath, variant.ptBoxImageUrl) {
+            variant.ptBoxLocalFilePath?.let(::File)?.takeIf { it.exists() }
+                ?: variant.ptBoxImageUrl?.takeIf { it.isNotBlank() }
+        }
+        val cardNameForSubstitution = card?.name.orEmpty()
+        val focusRingColor = MaterialTheme.colorScheme.primary
 
         textHitboxes.forEach { hitbox ->
             val leftPx = (hitbox.left / cardW) * containerW
@@ -1148,10 +1141,29 @@ private fun RealUpstreamBaseFrameCompositor(
             val heightDp = with(density) { ((hitbox.height / cardH) * containerH).toDp() }
 
             val fieldKey = hitbox.field.lowercase()
+            val isPtField = fieldKey == "pt" || fieldKey == "power" || fieldKey == "toughness"
+            val isCastingCostField = fieldKey == "casting cost" || fieldKey == "cost"
             val resolvedValue = resolveOverlayTextValue(fieldKey, card, setCode)
             val placeholder = resolveCleanPlaceholder(fieldKey)
             val isEmpty = resolvedValue.isBlank()
-            val displayText = if (isEmpty) placeholder else resolvedValue
+            val isFocused = activeFieldKey != null && (
+                activeFieldKey == fieldKey ||
+                    (activeFieldKey == "type" && (fieldKey == "super type" || fieldKey == "sub type")) ||
+                    (activeFieldKey == "pt" && (fieldKey == "power" || fieldKey == "toughness"))
+                )
+
+            // Composite real cached P/T box PNG behind P/T text ONLY when stats exist
+            if (isPtField && !isEmpty && ptBoxModel != null) {
+                AsyncImage(
+                    model = ptBoxModel,
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier
+                        .offset { IntOffset((leftPx - 4f).roundToInt(), (topPx - 2f).roundToInt()) }
+                        .width((widthDp + 8.dp).coerceAtLeast(32.dp))
+                        .height((heightDp + 4.dp).coerceAtLeast(20.dp)),
+                )
+            }
 
             // Sample actual pixel luminance under this hitbox on the loaded base-frame bitmap
             val regionLuminance = remember(loadedFrameBitmap, hitbox, variant.avgLuminance, fieldKey) {
@@ -1172,36 +1184,38 @@ private fun RealUpstreamBaseFrameCompositor(
             }
             val isDarkRegion = regionLuminance < 0.46f
 
+            // Honor `.mse-style` font color hex when contrast against frame region is sufficient
+            val styleFontColor = remember(hitbox.fontColorHex) { parseHitboxColorOrNull(hitbox.fontColorHex) }
+            val resolvedInkColor = if (styleFontColor != null) {
+                val lumDiff = kotlin.math.abs(colorLuminance(styleFontColor) - regionLuminance)
+                if (lumDiff >= 0.25f) styleFontColor else if (isDarkRegion) Color(0xFFF5F5F5) else Color(0xFF111111)
+            } else {
+                if (isDarkRegion) Color(0xFFF5F5F5) else Color(0xFF111111)
+            }
+
             val fontSizeSp = ((hitbox.fontSize ?: defaultFontSizeForField(fieldKey)) * scaleFactor)
                 .coerceIn(8f, 18f).sp
             val textColor = when {
-                isDarkRegion && isEmpty -> Color(0xFFF5F5F5).copy(alpha = 0.78f)
-                isDarkRegion -> Color(0xFFF5F5F5)
-                isEmpty -> Color(0xFF111111).copy(alpha = 0.62f)
-                else -> Color(0xFF111111)
+                isEmpty && isDarkRegion -> Color(0xFFF5F5F5).copy(alpha = 0.45f)
+                isEmpty -> Color(0xFF111111).copy(alpha = 0.36f)
+                else -> resolvedInkColor
             }
             val textShadow = if (isDarkRegion) {
                 Shadow(
                     color = Color(0xCC000000),
-                    offset = Offset(0f, 1.2f),
-                    blurRadius = 3f,
+                    offset = Offset(0f, 1.1f),
+                    blurRadius = 2.5f,
                 )
             } else {
                 null
             }
-            val placeholderBackdrop = when {
-                !isEmpty -> Color.Transparent
-                isDarkRegion -> Color(0x3D000000)
-                else -> Color(0x47FFFFFF)
-            }
 
             val textAlign = when {
                 hitbox.alignment?.contains("right", ignoreCase = true) == true ||
-                    fieldKey == "casting cost" || fieldKey == "cost" -> TextAlign.End
+                    isCastingCostField -> TextAlign.End
 
                 hitbox.alignment?.contains("center", ignoreCase = true) == true ||
-                    fieldKey == "pt" || fieldKey == "power" || fieldKey == "toughness" ||
-                    fieldKey == "atk" || fieldKey == "def" -> TextAlign.Center
+                    isPtField || fieldKey == "atk" || fieldKey == "def" -> TextAlign.Center
 
                 else -> TextAlign.Start
             }
@@ -1219,29 +1233,52 @@ private fun RealUpstreamBaseFrameCompositor(
                 }
             }
 
+            val formattedDisplay = remember(resolvedValue, cardNameForSubstitution, isCastingCostField, isEmpty, placeholder) {
+                if (isEmpty) {
+                    AnnotatedString(if (isPtField) "" else placeholder)
+                } else {
+                    formatMseDisplayText(
+                        raw = resolvedValue,
+                        cardName = cardNameForSubstitution,
+                        isCastingCostField = isCastingCostField,
+                    )
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .offset { IntOffset(leftPx.roundToInt(), topPx.roundToInt()) }
                     .width(widthDp.coerceAtLeast(24.dp))
                     .height(heightDp.coerceAtLeast(16.dp))
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(placeholderBackdrop)
+                    .clip(RoundedCornerShape(2.dp))
                     .clickable {
                         onTapField(buildEditTargetForHitbox(fieldKey, card))
                     }
-                    .padding(horizontal = 3.dp, vertical = 1.dp)
+                    .padding(horizontal = 2.dp, vertical = 1.dp)
                     .testTag("hitbox_${fieldKey.replace(' ', '_')}"),
                 contentAlignment = contentAlignment,
             ) {
+                // Authentic subtle MSE dashed focus rectangle ONLY on the actively focused field
+                if (isFocused) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawRoundRect(
+                            color = focusRingColor.copy(alpha = 0.85f),
+                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                            style = Stroke(
+                                width = 1.2.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f)),
+                            ),
+                        )
+                    }
+                }
                 Text(
-                    text = displayText,
+                    text = formattedDisplay,
                     style = TextStyle(
                         fontFamily = customFontFamily ?: MaterialTheme.typography.bodyMedium.fontFamily,
                         fontSize = fontSizeSp,
                         lineHeight = (fontSizeSp.value * 1.18f).sp,
                         fontWeight = if (
-                            fieldKey == "name" || fieldKey == "title" ||
-                            fieldKey == "pt" || fieldKey == "power" || fieldKey == "toughness"
+                            fieldKey == "name" || fieldKey == "title" || isPtField
                         ) {
                             FontWeight.SemiBold
                         } else {

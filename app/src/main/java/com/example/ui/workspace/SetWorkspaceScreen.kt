@@ -29,14 +29,21 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.AddBox
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SaveAs
 import androidx.compose.material.icons.filled.Style
@@ -44,6 +51,7 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -99,12 +107,15 @@ import com.example.ui.theme.StatusConnectedContainer
 import com.example.ui.theme.StatusOfflineAmber
 import java.io.File
 
-private enum class MseWorkspaceTab(val labelRes: Int) {
-    CARDS(R.string.tab_cards),
-    SET_INFO(R.string.tab_set_info),
-    STYLE(R.string.tab_style),
-    KEYWORDS(R.string.tab_keywords),
-    STATS(R.string.tab_stats),
+private enum class MseWorkspaceTab(
+    val labelRes: Int,
+    val icon: ImageVector,
+) {
+    CARDS(R.string.tab_cards, Icons.Default.Style),
+    SET_INFO(R.string.tab_set_info, Icons.Default.Description),
+    STYLE(R.string.tab_style, Icons.Default.Palette),
+    KEYWORDS(R.string.tab_keywords, Icons.Default.Bookmark),
+    STATS(R.string.tab_stats, Icons.Default.BarChart),
 }
 
 /**
@@ -188,6 +199,7 @@ fun SetWorkspaceScreen(
     onBranchTelemetryCardVariant: (String, String) -> Unit = { _, _ -> },
     isDeviceOnline: Boolean = false,
     onSyncFramesOnline: () -> Unit = {},
+    onUpdateStylingOption: (optionKey: String, optionValue: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -490,9 +502,70 @@ fun SetWorkspaceScreen(
             }
         }
 
-        // ---- 5 Classic MSE Workspace Tabs (Zero Truncation on 360dp Phones) ----
+        // ---- Authentic Desktop MSE2 Compact Icon Toolbar Strip ----
         Surface(
-            color = MaterialTheme.colorScheme.surface,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MseDesktopToolbarChip(
+                        icon = Icons.Default.AddBox,
+                        label = "Add Card",
+                        onClick = {
+                            selectedTabIndex = MseWorkspaceTab.CARDS.ordinal
+                            onAddBlankCard()
+                        },
+                        testTag = "mse_toolbar_add_card",
+                    )
+                    MseDesktopToolbarChip(
+                        icon = Icons.Default.ContentCopy,
+                        label = "Duplicate",
+                        enabled = archive.document.cards.isNotEmpty(),
+                        onClick = { onDuplicateCard(activeCardIndex) },
+                        testTag = "mse_toolbar_duplicate_card",
+                    )
+                    MseDesktopToolbarChip(
+                        icon = Icons.Default.DeleteOutline,
+                        label = "Delete",
+                        enabled = archive.document.cards.size > 1,
+                        onClick = { onDeleteCard(activeCardIndex) },
+                        testTag = "mse_toolbar_delete_card",
+                    )
+                    MseDesktopToolbarChip(
+                        icon = Icons.Default.TextFields,
+                        label = if (missingFontCount > 0) "Fonts ($missingFontCount)" else "Fonts",
+                        onClick = { showFontSheet = true },
+                        testTag = "mse_toolbar_fonts",
+                    )
+                    MseDesktopToolbarChip(
+                        icon = Icons.Default.Style,
+                        label = "Load Style",
+                        onClick = { loadStyleLauncher.launch(arrayOf("*/*")) },
+                        testTag = "mse_toolbar_load_style",
+                    )
+                    MseDesktopToolbarChip(
+                        icon = Icons.Default.Tune,
+                        label = "1:1 Scale",
+                        onClick = { showCalibrationSheet = true },
+                        testTag = "mse_toolbar_scale",
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+
+        // ---- Authentic Desktop MSE2 Folder-Style 5-Tab Bar with Icons ----
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column {
@@ -503,55 +576,69 @@ fun SetWorkspaceScreen(
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
                             .widthIn(min = minRowWidth)
-                            .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(start = 6.dp, end = 6.dp, top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.Bottom,
                     ) {
-                    MseWorkspaceTab.entries.forEachIndexed { index, tab ->
-                        val selected = selectedTabIndex == index
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .height(44.dp)
-                                .widthIn(min = 54.dp)
-                                .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
-                                .clickable { selectedTabIndex = index }
-                                .padding(horizontal = 6.dp)
-                                .testTag("workspace_tab_${tab.name.lowercase()}"),
-                        ) {
-                            Box(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = stringResource(tab.labelRes),
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        MseWorkspaceTab.entries.forEachIndexed { index, tab ->
+                            val selected = selectedTabIndex == index
+                            val tabShape = RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp)
+                            Surface(
+                                shape = tabShape,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.surface
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                border = BorderStroke(
+                                    width = 1.dp,
                                     color = if (selected) {
-                                        MaterialTheme.colorScheme.primary
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        MaterialTheme.colorScheme.outlineVariant
                                     },
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                            Box(
+                                ),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.5.dp)
-                                    .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.surface
-                                    ),
-                            )
+                                    .weight(1f, fill = false)
+                                    .height(if (selected) 36.dp else 33.dp)
+                                    .widthIn(min = 64.dp)
+                                    .clip(tabShape)
+                                    .clickable { selectedTabIndex = index }
+                                    .testTag("workspace_tab_${tab.name.lowercase()}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = null,
+                                        tint = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(tab.labelRes),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             }
         }
 
@@ -663,6 +750,7 @@ fun SetWorkspaceScreen(
                         missingFontCount = missingFontCount,
                         onRefreshCatalog = onRefreshCatalog,
                         onSwitchStylesheet = onSwitchStylesheet,
+                        onUpdateStylingOption = onUpdateStylingOption,
                         onSelectUniversalFramework = onSelectUniversalFramework,
                         onGenerateFrameworkScaffold = onGenerateFrameworkScaffold,
                         onOpenFieldMapper = { showFieldMapperDialog = true },
@@ -767,5 +855,43 @@ fun SetWorkspaceScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun MseDesktopToolbarChip(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                maxLines = 1,
+            )
+        }
     }
 }

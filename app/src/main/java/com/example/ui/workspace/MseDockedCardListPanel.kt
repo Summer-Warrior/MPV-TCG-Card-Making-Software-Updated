@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.FilledTonalButton
@@ -47,11 +48,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.mse.MseCardView
 
+private enum class MseTableSortColumn {
+    INDEX,
+    NAME,
+    COST,
+    TYPE,
+    RARITY,
+    PT,
+}
+
 /**
- * Signature Magic Set Editor live Card List Table (`Name | Cost | Type | P/T`)
- * docked beside the card on wide/tablet/landscape screens or expanded inline on phones.
+ * Authentic Desktop Magic Set Editor 2 right-hand split panel:
+ * - Top pane: Searchable, sortable live Card List Table (`Name | Cost | Type | Rar | P/T`)
+ * - Bottom pane (optional / wide workbench): Docked Card Notes editor (`notes` field in `.mse-set`)
  */
 @Composable
 fun MseDockedCardListPanel(
@@ -61,21 +73,51 @@ fun MseDockedCardListPanel(
     onAddBlankCard: () -> Unit,
     onDuplicateCard: (Int) -> Unit,
     onDeleteCard: (Int) -> Unit,
+    onUpdateCardNotes: ((String) -> Unit)? = null,
+    showCardNotesPane: Boolean = false,
     onExpandFullSheet: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var sortColumn by remember { mutableStateOf(MseTableSortColumn.INDEX) }
+    var sortAscending by remember { mutableStateOf(true) }
 
-    val indexedFiltered = remember(cards, searchQuery) {
+    val activeCard = cards.getOrNull(activeCardIndex)
+
+    val indexedFiltered = remember(cards, searchQuery, sortColumn, sortAscending) {
         val q = searchQuery.trim().lowercase()
-        cards.mapIndexed { idx, card -> idx to card }
+        val filtered = cards.mapIndexed { idx, card -> idx to card }
             .filter { (_, card) ->
                 q.isEmpty() ||
                     card.name.lowercase().contains(q) ||
                     card.fullTypeLine.lowercase().contains(q) ||
                     card.castingCost.lowercase().contains(q) ||
+                    card.rarity.lowercase().contains(q) ||
                     card.ruleText.lowercase().contains(q)
             }
+        val sorted = when (sortColumn) {
+            MseTableSortColumn.INDEX -> filtered
+            MseTableSortColumn.NAME -> filtered.sortedBy { it.second.name.lowercase() }
+            MseTableSortColumn.COST -> filtered.sortedBy { parseManaValue(it.second.castingCost) }
+            MseTableSortColumn.TYPE -> filtered.sortedBy { it.second.fullTypeLine.lowercase() }
+            MseTableSortColumn.RARITY -> filtered.sortedBy { raritySortOrder(it.second.rarity) }
+            MseTableSortColumn.PT -> filtered.sortedBy { it.second.power.toIntOrNull() ?: Int.MAX_VALUE }
+        }
+        if (sortAscending || sortColumn == MseTableSortColumn.INDEX) sorted else sorted.reversed()
+    }
+
+    fun onTapHeader(col: MseTableSortColumn) {
+        if (sortColumn == col) {
+            if (sortAscending) {
+                sortAscending = false
+            } else {
+                sortColumn = MseTableSortColumn.INDEX
+                sortAscending = true
+            }
+        } else {
+            sortColumn = col
+            sortAscending = true
+        }
     }
 
     Surface(
@@ -88,30 +130,30 @@ fun MseDockedCardListPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(4.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp),
+                        .height(30.dp),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Default.Search,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(14.dp),
                         )
                         Box(
                             modifier = Modifier.weight(1f),
@@ -142,12 +184,12 @@ fun MseDockedCardListPanel(
                         if (searchQuery.isNotEmpty()) {
                             IconButton(
                                 onClick = { searchQuery = "" },
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(22.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Clear filter",
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier.size(13.dp),
                                 )
                             }
                         }
@@ -156,12 +198,13 @@ fun MseDockedCardListPanel(
 
                 FilledTonalButton(
                     onClick = onAddBlankCard,
+                    shape = RoundedCornerShape(4.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier
-                        .height(34.dp)
+                        .height(30.dp)
                         .testTag("mse_docked_table_new_card"),
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(3.dp))
                     Text("New", style = MaterialTheme.typography.labelSmall)
                 }
@@ -170,14 +213,14 @@ fun MseDockedCardListPanel(
                     IconButton(
                         onClick = onExpandFullSheet,
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(30.dp)
                             .testTag("mse_docked_table_expand_sheet"),
                     ) {
                         Icon(
                             imageVector = Icons.Default.OpenInFull,
                             contentDescription = "Open full card table",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }
@@ -185,56 +228,79 @@ fun MseDockedCardListPanel(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Classic MSE Column Headers: Name | Cost | Type | P/T
+            // Classic Sortable Desktop MSE Column Headers: Name | Cost | Type | Rar | P/T
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "Name",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1.35f),
+                SortableHeaderCell(
+                    label = "Name",
+                    active = sortColumn == MseTableSortColumn.NAME,
+                    ascending = sortAscending,
+                    textAlign = TextAlign.Start,
+                    onClick = { onTapHeader(MseTableSortColumn.NAME) },
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .testTag("mse_sort_name"),
                 )
-                Text(
-                    text = "Cost",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                SortableHeaderCell(
+                    label = "Cost",
+                    active = sortColumn == MseTableSortColumn.COST,
+                    ascending = sortAscending,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(0.55f),
+                    onClick = { onTapHeader(MseTableSortColumn.COST) },
+                    modifier = Modifier
+                        .weight(0.52f)
+                        .testTag("mse_sort_cost"),
                 )
-                Text(
-                    text = "Type",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1.1f),
+                SortableHeaderCell(
+                    label = "Type",
+                    active = sortColumn == MseTableSortColumn.TYPE,
+                    ascending = sortAscending,
+                    textAlign = TextAlign.Start,
+                    onClick = { onTapHeader(MseTableSortColumn.TYPE) },
+                    modifier = Modifier
+                        .weight(1.0f)
+                        .testTag("mse_sort_type"),
                 )
-                Text(
-                    text = "P/T",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                SortableHeaderCell(
+                    label = "Rar",
+                    active = sortColumn == MseTableSortColumn.RARITY,
+                    ascending = sortAscending,
+                    textAlign = TextAlign.Center,
+                    onClick = { onTapHeader(MseTableSortColumn.RARITY) },
+                    modifier = Modifier
+                        .width(30.dp)
+                        .testTag("mse_sort_rarity"),
+                )
+                SortableHeaderCell(
+                    label = "P/T",
+                    active = sortColumn == MseTableSortColumn.PT,
+                    ascending = sortAscending,
                     textAlign = TextAlign.End,
-                    modifier = Modifier.width(38.dp),
+                    onClick = { onTapHeader(MseTableSortColumn.PT) },
+                    modifier = Modifier
+                        .width(34.dp)
+                        .testTag("mse_sort_pt"),
                 )
-                Spacer(Modifier.width(58.dp))
+                Spacer(Modifier.width(52.dp))
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+            // Scrollable Card List Table
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(if (showCardNotesPane && onUpdateCardNotes != null) 0.72f else 1f),
             ) {
                 items(indexedFiltered, key = { (idx, _) -> idx }) { (idx, card) ->
                     val isSelected = idx == activeCardIndex
                     val rowBg = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
                     } else if (idx % 2 == 1) {
                         MaterialTheme.colorScheme.surfaceContainerLowest
                     } else {
@@ -246,7 +312,7 @@ fun MseDockedCardListPanel(
                             .fillMaxWidth()
                             .background(rowBg)
                             .clickable { onSelectCard(idx) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
                             .testTag("mse_docked_card_row_$idx"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -261,7 +327,7 @@ fun MseDockedCardListPanel(
                             },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1.35f),
+                            modifier = Modifier.weight(1.3f),
                         )
                         Text(
                             text = card.castingCost.ifBlank { "—" },
@@ -274,7 +340,7 @@ fun MseDockedCardListPanel(
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(0.55f),
+                            modifier = Modifier.weight(0.52f),
                         )
                         Text(
                             text = card.fullTypeLine.ifBlank { "—" },
@@ -283,8 +349,17 @@ fun MseDockedCardListPanel(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .weight(1.1f)
+                                .weight(1.0f)
                                 .padding(horizontal = 4.dp),
+                        )
+                        Text(
+                            text = rarityShortBadge(card.rarity),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.width(30.dp),
                         )
                         Text(
                             text = card.ptSummary.ifBlank { "—" },
@@ -292,48 +367,162 @@ fun MseDockedCardListPanel(
                             color = MaterialTheme.colorScheme.onSurface,
                             textAlign = TextAlign.End,
                             maxLines = 1,
-                            modifier = Modifier.width(38.dp),
+                            modifier = Modifier.width(34.dp),
                         )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.width(58.dp),
+                            modifier = Modifier.width(52.dp),
                         ) {
                             IconButton(
                                 onClick = { onDuplicateCard(idx) },
                                 modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(4.dp))
+                                    .size(25.dp)
+                                    .clip(RoundedCornerShape(3.dp))
                                     .testTag("mse_docked_dup_$idx"),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.ContentCopy,
                                     contentDescription = "Duplicate card",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier.size(13.dp),
                                 )
                             }
                             IconButton(
                                 onClick = { onDeleteCard(idx) },
                                 modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(4.dp))
+                                    .size(25.dp)
+                                    .clip(RoundedCornerShape(3.dp))
                                     .testTag("mse_docked_del_$idx"),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.DeleteOutline,
                                     contentDescription = "Delete card",
                                     tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier.size(13.dp),
                                 )
                             }
                         }
                     }
                     HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
                     )
                 }
             }
+
+            // Classic Desktop MSE2 Bottom-Right Docked Card Notes Pane
+            if (showCardNotesPane && onUpdateCardNotes != null) {
+                HorizontalDivider(thickness = 1.5.dp, color = MaterialTheme.colorScheme.outline)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(0.28f)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.EditNote,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Card Notes",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    val notesText = activeCard?.notes.orEmpty()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        if (notesText.isEmpty()) {
+                            Text(
+                                text = "Design notes, rulings, balance comments for this card…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            )
+                        }
+                        BasicTextField(
+                            value = notesText,
+                            onValueChange = { updated -> onUpdateCardNotes(updated) },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                lineHeight = 16.sp,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("mse_docked_card_notes_input"),
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun SortableHeaderCell(
+    label: String,
+    active: Boolean,
+    ascending: Boolean,
+    textAlign: TextAlign,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val arrow = when {
+        !active -> ""
+        ascending -> " ▲"
+        else -> " ▼"
+    }
+    Text(
+        text = "$label$arrow",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = textAlign,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .clip(RoundedCornerShape(3.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp),
+    )
+}
+
+private fun rarityShortBadge(raw: String): String {
+    return when (raw.trim().lowercase()) {
+        "mythic rare", "mythic", "m" -> "M"
+        "rare", "r" -> "R"
+        "uncommon", "u" -> "U"
+        "common", "c" -> "C"
+        "basic land", "land", "l" -> "L"
+        "special", "s" -> "S"
+        "" -> "C"
+        else -> raw.trim().take(1).uppercase()
+    }
+}
+
+private fun raritySortOrder(raw: String): Int {
+    return when (raw.trim().lowercase()) {
+        "basic land", "land", "l" -> 0
+        "common", "c", "" -> 1
+        "uncommon", "u" -> 2
+        "rare", "r" -> 3
+        "mythic rare", "mythic", "m" -> 4
+        "special", "s" -> 5
+        else -> 6
     }
 }

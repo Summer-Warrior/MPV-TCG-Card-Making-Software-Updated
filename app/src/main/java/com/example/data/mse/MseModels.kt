@@ -428,28 +428,53 @@ data class MseSetDocument(
         return MseLineNode.Entry(key = "keyword", isBlock = true, children = children)
     }
 
-    fun withStylingFontOverride(stylesheetId: String, fontFamily: String): MseSetDocument {
+    fun stylingValuesFor(stylesheetKey: String): Map<String, String> {
+        val stylingBlock = nodes
+            .filterIsInstance<MseLineNode.Entry>()
+            .firstOrNull { it.key == "styling" && it.isBlock }
+            ?: return emptyMap()
+        val sheetBlock = stylingBlock.children
+            .filterIsInstance<MseLineNode.Entry>()
+            .firstOrNull { it.key.equals(stylesheetKey, ignoreCase = true) && it.isBlock }
+            ?: return emptyMap()
+        val result = linkedMapOf<String, String>()
+        sheetBlock.children
+            .filterIsInstance<MseLineNode.Entry>()
+            .filter { !it.isBlock }
+            .forEach { entry ->
+                result[entry.key] = entry.textValue
+            }
+        return result
+    }
+
+    fun withStylingOptionUpdated(
+        stylesheetId: String,
+        optionKey: String,
+        optionValue: String,
+    ): MseSetDocument {
+        val cleanKey = optionKey.trim()
+        if (cleanKey.isEmpty()) return this
         val updatedNodes = nodes.toMutableList()
         val stylingIdx = updatedNodes.indexOfFirst {
             it is MseLineNode.Entry && it.key == "styling" && it.isBlock
         }
-        val fontEntry = MseLineNode.Entry(key = "custom font override", inlineValue = fontFamily)
+        val optionEntry = MseLineNode.Entry(key = cleanKey, inlineValue = optionValue)
         if (stylingIdx >= 0) {
             val stylingBlock = updatedNodes[stylingIdx] as MseLineNode.Entry
             val stylingChildren = stylingBlock.children.toMutableList()
             val sheetIdx = stylingChildren.indexOfFirst {
-                it is MseLineNode.Entry && it.key == stylesheetId && it.isBlock
+                it is MseLineNode.Entry && it.key.equals(stylesheetId, ignoreCase = true) && it.isBlock
             }
             if (sheetIdx >= 0) {
                 val sheetBlock = stylingChildren[sheetIdx] as MseLineNode.Entry
                 val sheetChildren = sheetBlock.children.toMutableList()
-                val fontIdx = sheetChildren.indexOfFirst {
-                    it is MseLineNode.Entry && it.key == "custom font override"
+                val optIdx = sheetChildren.indexOfFirst {
+                    it is MseLineNode.Entry && it.key.equals(cleanKey, ignoreCase = true)
                 }
-                if (fontIdx >= 0) {
-                    sheetChildren[fontIdx] = fontEntry
+                if (optIdx >= 0) {
+                    sheetChildren[optIdx] = optionEntry
                 } else {
-                    sheetChildren.add(fontEntry)
+                    sheetChildren.add(optionEntry)
                 }
                 stylingChildren[sheetIdx] = sheetBlock.copy(children = sheetChildren)
             } else {
@@ -457,7 +482,7 @@ data class MseSetDocument(
                     MseLineNode.Entry(
                         key = stylesheetId,
                         isBlock = true,
-                        children = listOf(fontEntry),
+                        children = listOf(optionEntry),
                     )
                 )
             }
@@ -475,7 +500,7 @@ data class MseSetDocument(
                         MseLineNode.Entry(
                             key = stylesheetId,
                             isBlock = true,
-                            children = listOf(fontEntry),
+                            children = listOf(optionEntry),
                         )
                     ),
                 ),
@@ -483,6 +508,9 @@ data class MseSetDocument(
         }
         return copy(nodes = updatedNodes)
     }
+
+    fun withStylingFontOverride(stylesheetId: String, fontFamily: String): MseSetDocument =
+        withStylingOptionUpdated(stylesheetId, "custom font override", fontFamily)
 
     companion object {
         val MULTILINE_CARD_FIELDS = setOf("rule text", "flavor text", "notes", "text")
@@ -514,6 +542,8 @@ data class MseCardView(
     val power: String get() = field("power")
     val toughness: String get() = field("toughness")
     val illustrator: String get() = field("illustrator")
+    val rarity: String get() = field("rarity")
+    val notes: String get() = field("notes")
 
     val fullTypeLine: String
         get() = when {
@@ -604,6 +634,14 @@ data class ParsedMseGameMetadata(
     val cardDpi: Int?,
 )
 
+data class MseStylingField(
+    val name: String,
+    val type: String = "choice",
+    val description: String = "",
+    val choices: List<String> = emptyList(),
+    val initial: String = "",
+)
+
 data class MseStyleSpec(
     val stylesheetId: String,
     val game: String,
@@ -621,7 +659,12 @@ data class MseStyleSpec(
     val baseFrameChoices: Map<String, String> = emptyMap(),
     val defaultFrameImage: String? = null,
     val usesScriptedBackground: Boolean = false,
+    val stylingFields: List<MseStylingField> = emptyList(),
+    val ptBoxImages: Map<String, String> = emptyMap(),
+    val symbolFontPackage: String? = null,
+    val includeFiles: List<String> = emptyList(),
 ) {
+    val isLandscape: Boolean get() = cardWidthPx > cardHeightPx
     val artHitbox: MseHitbox?
         get() = hitboxes.firstOrNull {
             !it.isHiddenOrConditional &&

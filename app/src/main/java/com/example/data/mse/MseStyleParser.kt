@@ -30,6 +30,23 @@ object MseStyleParser {
         "type frame",
         "attribute",
         "color",
+        "card type",
+        "monster type",
+        "stage",
+        "energy",
+        "element",
+        "frame type",
+        "super type",
+        "clan",
+        "nation",
+        "template",
+    )
+
+    private val PT_FIELD_KEYS = setOf(
+        "pt",
+        "pt box",
+        "power",
+        "toughness",
     )
 
     fun parseGameText(rawText: String, folderName: String): ParsedMseGameMetadata {
@@ -103,14 +120,55 @@ object MseStyleParser {
         val hitboxes = mutableListOf<MseHitbox>()
         val referencedFonts = linkedSetOf<String>()
         val dependsOn = linkedSetOf<String>()
+        val includeFiles = linkedSetOf<String>()
         val baseFrameChoices = linkedMapOf<String, String>()
+        val ptBoxImages = linkedMapOf<String, String>()
+        val stylingFields = mutableListOf<MseStylingField>()
         var defaultFrameImage: String? = null
+        var symbolFontPackage: String? = null
         var usesScriptedBackground = false
 
         var inCardStyle = false
         var inDependsOn = false
+        var inStylingField = false
+        var inStylingChoices = false
+
+        var stylingName = ""
+        var stylingType = "choice"
+        var stylingDescription = ""
+        var stylingInitial = ""
+        val stylingChoices = mutableListOf<String>()
+
+        fun flushStylingField() {
+            if (!inStylingField) return
+            val cleanName = stylingName.trim()
+            if (cleanName.isNotEmpty()) {
+                val resolvedInitial = stylingInitial.ifBlank {
+                    when (stylingType.lowercase()) {
+                        "boolean" -> "no"
+                        else -> stylingChoices.firstOrNull().orEmpty()
+                    }
+                }
+                stylingFields += MseStylingField(
+                    name = cleanName,
+                    type = stylingType.trim().lowercase().ifBlank { "choice" },
+                    description = stylingDescription.trim(),
+                    choices = stylingChoices.distinct(),
+                    initial = resolvedInitial,
+                )
+            }
+            inStylingField = false
+            inStylingChoices = false
+            stylingName = ""
+            stylingType = "choice"
+            stylingDescription = ""
+            stylingInitial = ""
+            stylingChoices.clear()
+        }
+
         var currentField: String? = null
-        var subBlock: String? = null // "font" | "choice images"
+        var subBlock: String? = null // "font" | "choice images" | "symbol font"
+        var pendingCoordKey: String? = null
 
         var left: Float? = null
         var top: Float? = null
@@ -159,6 +217,7 @@ object MseStyleParser {
 
             currentField = null
             subBlock = null
+            pendingCoordKey = null
             left = null
             top = null
             width = null
@@ -173,6 +232,19 @@ object MseStyleParser {
             fieldHiddenOrConditional = false
         }
 
+        fun applyCoordinateValue(coordKey: String, value: String) {
+            val num = extractNumeric(value) ?: return
+            when (coordKey) {
+                "left" -> if (left == null) left = num
+                "top" -> if (top == null) top = num
+                "width" -> if (width == null) width = num
+                "height" -> if (height == null) height = num
+                "right" -> if (right == null) right = num
+                "bottom" -> if (bottom == null) bottom = num
+                "z index" -> zIndex = num.toInt()
+            }
+        }
+
         for (rawLine in lines) {
             if (rawLine.isBlank()) continue
             val tabs = countLeadingTabs(rawLine)
@@ -182,6 +254,9 @@ object MseStyleParser {
             // Capture explicit `include file: /magic-modules.mse-include/...` references anywhere in style
             if (trimmed.startsWith("include file:", ignoreCase = true)) {
                 val incPath = trimmed.substringAfter(':').trim().trim('"')
+                if (incPath.isNotEmpty()) {
+                    includeFiles.add(incPath)
+                }
                 val pkg = incPath.trimStart('/').substringBefore('/')
                 if (pkg.endsWith(".mse-include") || pkg.endsWith(".mse-style") || pkg.endsWith(".mse-game")) {
                     dependsOn.add(pkg)
@@ -191,6 +266,7 @@ object MseStyleParser {
             when (tabs) {
                 0 -> {
                     flushCurrentField()
+                    flushStylingField()
                     inCardStyle = false
                     inDependsOn = false
                     val colon = trimmed.indexOf(':')
@@ -207,6 +283,7 @@ object MseStyleParser {
                             "card height" -> extractNumeric(value)?.toInt()?.let { if (it > 0) cardHeight = it }
                             "card dpi" -> extractNumeric(value)?.toInt()?.let { if (it > 0) cardDpi = it }
                             "card style" -> inCardStyle = true
+                            "styling field" -> inStylingField = true
                             "depends on" -> {
                                 inDependsOn = true
                                 if (value.isNotEmpty()) {
@@ -227,6 +304,21 @@ object MseStyleParser {
                                 dependsOn.add(value)
                             }
                         }
+                    } else if (inStylingField) {
+                        inStylingChoices = false
+                        val colon = trimmed.indexOf(':')
+                        if (colon > 0) {
+                            val key = trimmed.substring(0, colon).trim().lowercase()
+                            val value = trimmed.substring(colon + 1).trim().trim('"')
+                            when (key) {
+                                "type" -> if (value.isNotEmpty()) stylingType = value.lowercase()
+                                "name" -> if (value.isNotEmpty()) stylingName = value
+                                "description" -> if (value.isNotEmpty()) stylingDescription = value
+                                "initial" -> if (value.isNotEmpty()) stylingInitial = value
+                                "choice" -> if (value.isNotEmpty()) stylingChoices.add(value)
+                                "choices" -> inStylingChoices = true
+                            }
+                        }
                     } else if (inCardStyle) {
                         flushCurrentField()
                         val colon = trimmed.indexOf(':')
@@ -237,37 +329,41 @@ object MseStyleParser {
                 }
 
                 2 -> {
-                    if (inCardStyle && currentField != null) {
+                    if (inStylingField && inStylingChoices) {
+                        val choiceText = trimmed.substringBefore(':').trim().trim('"')
+                        if (choiceText.isNotEmpty() && !choiceText.equals("default", ignoreCase = true)) {
+                            stylingChoices.add(choiceText)
+                        }
+                    } else if (inCardStyle && currentField != null) {
                         subBlock = null
+                        pendingCoordKey = null
                         val colon = trimmed.indexOf(':')
                         if (colon > 0) {
                             val key = trimmed.substring(0, colon).trim().lowercase()
                             val value = trimmed.substring(colon + 1).trim()
                             val isFrameField = currentField in FRAME_FIELD_KEYS
+                            val isPtField = currentField in PT_FIELD_KEYS
                             when (key) {
-                                "left" -> left = extractNumeric(value)
-                                "top" -> top = extractNumeric(value)
-                                "width" -> width = extractNumeric(value)
-                                "height" -> height = extractNumeric(value)
-                                "right" -> right = extractNumeric(value)
-                                "bottom" -> bottom = extractNumeric(value)
-                                "z index" -> zIndex = extractNumeric(value)?.toInt() ?: 0
+                                "left", "top", "width", "height", "right", "bottom", "z index" -> {
+                                    val parsedNum = extractNumeric(value)
+                                    if (parsedNum != null) {
+                                        applyCoordinateValue(key, value)
+                                    } else {
+                                        // Multi-line script block at tabs >= 3 will supply numeric fallback
+                                        pendingCoordKey = key
+                                    }
+                                }
                                 "alignment" -> fieldAlignment = value
                                 "visible" -> {
                                     val lowVis = value.lowercase()
-                                    if (lowVis == "false" ||
-                                        lowVis == "no" ||
-                                        lowVis.contains("script:") ||
-                                        lowVis.contains('{') ||
-                                        lowVis.contains("if ") ||
-                                        lowVis.contains("styling.") ||
-                                        lowVis.contains("!=") ||
-                                        lowVis.contains("==")
-                                    ) {
+                                    if (lowVis.isEmpty() || lowVis == "script:") {
+                                        pendingCoordKey = "visible"
+                                    } else if (isConditionalOrHiddenVisibility(lowVis)) {
                                         fieldHiddenOrConditional = true
                                     }
                                 }
                                 "font" -> subBlock = "font"
+                                "symbol font" -> subBlock = "symbol font"
                                 "choice images" -> subBlock = "choice images"
                                 "default" -> {
                                     if (isFrameField) {
@@ -279,6 +375,10 @@ object MseStyleParser {
                                                 defaultFrameImage = imgRef
                                             }
                                         }
+                                    } else if (isPtField) {
+                                        extractImageReference(value)?.let { imgRef ->
+                                            ptBoxImages.putIfAbsent("default", imgRef)
+                                        }
                                     }
                                 }
                             }
@@ -289,6 +389,7 @@ object MseStyleParser {
                 3 -> {
                     if (inCardStyle && currentField != null) {
                         val isFrameField = currentField in FRAME_FIELD_KEYS
+                        val isPtField = currentField in PT_FIELD_KEYS
                         when (subBlock) {
                             "font" -> {
                                 val colon = trimmed.indexOf(':')
@@ -311,20 +412,51 @@ object MseStyleParser {
                                 }
                             }
 
+                            "symbol font" -> {
+                                val colon = trimmed.indexOf(':')
+                                if (colon > 0) {
+                                    val key = trimmed.substring(0, colon).trim().lowercase()
+                                    val value = trimmed.substring(colon + 1).trim().trim('"')
+                                    if (key == "name" && value.isNotEmpty() && symbolFontPackage == null) {
+                                        symbolFontPackage = value
+                                    }
+                                }
+                            }
+
                             "choice images" -> {
                                 val colon = trimmed.indexOf(':')
-                                if (colon > 0 && isFrameField) {
+                                if (colon > 0) {
                                     val choiceKey = trimmed.substring(0, colon).trim()
                                     val choiceVal = trimmed.substring(colon + 1).trim()
-                                    if (choiceVal.contains("script:") || choiceVal.contains("card_background") || choiceVal.contains('{')) {
-                                        usesScriptedBackground = true
-                                    }
-                                    val imgRef = extractImageReference(choiceVal)
-                                    if (imgRef != null && !isBlacklistedNonCardAsset(imgRef)) {
-                                        baseFrameChoices[choiceKey] = imgRef
-                                        if (choiceKey.equals("default", ignoreCase = true) && defaultFrameImage == null) {
-                                            defaultFrameImage = imgRef
+                                    if (isFrameField) {
+                                        if (choiceVal.contains("script:") || choiceVal.contains("card_background") || choiceVal.contains('{')) {
+                                            usesScriptedBackground = true
                                         }
+                                        val imgRef = extractImageReference(choiceVal)
+                                        if (imgRef != null && !isBlacklistedNonCardAsset(imgRef)) {
+                                            baseFrameChoices[choiceKey] = imgRef
+                                            if (choiceKey.equals("default", ignoreCase = true) && defaultFrameImage == null) {
+                                                defaultFrameImage = imgRef
+                                            }
+                                        }
+                                    } else if (isPtField) {
+                                        val imgRef = extractImageReference(choiceVal)
+                                        if (imgRef != null) {
+                                            ptBoxImages[choiceKey.lowercase()] = imgRef
+                                        }
+                                    }
+                                }
+                            }
+
+                            null -> {
+                                // Multi-line script coordinate / visibility value at tab depth 3
+                                pendingCoordKey?.let { coordKey ->
+                                    if (coordKey == "visible") {
+                                        if (isConditionalOrHiddenVisibility(trimmed.lowercase())) {
+                                            fieldHiddenOrConditional = true
+                                        }
+                                    } else {
+                                        applyCoordinateValue(coordKey, trimmed)
                                     }
                                 }
                             }
@@ -333,16 +465,28 @@ object MseStyleParser {
                 }
 
                 else -> {
-                    // Deeper indentation (e.g., scripted choice images lines)
-                    if (inCardStyle && currentField in FRAME_FIELD_KEYS && subBlock == "choice images") {
-                        if (trimmed.contains("card_background") || trimmed.contains("script:")) {
-                            usesScriptedBackground = true
+                    // Deeper indentation (tab depth 4+): scripted choice images or multi-line coordinate scripts
+                    if (inCardStyle && currentField != null) {
+                        if (currentField in FRAME_FIELD_KEYS && subBlock == "choice images") {
+                            if (trimmed.contains("card_background") || trimmed.contains("script:")) {
+                                usesScriptedBackground = true
+                            }
+                        } else if (subBlock == null && pendingCoordKey != null) {
+                            val coordKey = pendingCoordKey!!
+                            if (coordKey == "visible") {
+                                if (isConditionalOrHiddenVisibility(trimmed.lowercase())) {
+                                    fieldHiddenOrConditional = true
+                                }
+                            } else {
+                                applyCoordinateValue(coordKey, trimmed)
+                            }
                         }
                     }
                 }
             }
         }
         flushCurrentField()
+        flushStylingField()
 
         val folderClean = sourceLabel
             .substringAfterLast('/')
@@ -385,6 +529,10 @@ object MseStyleParser {
             baseFrameChoices = baseFrameChoices.toMap(),
             defaultFrameImage = defaultFrameImage,
             usesScriptedBackground = usesScriptedBackground,
+            stylingFields = stylingFields.toList(),
+            ptBoxImages = ptBoxImages.toMap(),
+            symbolFontPackage = symbolFontPackage,
+            includeFiles = includeFiles.toList(),
         )
     }
 
@@ -454,6 +602,16 @@ object MseStyleParser {
         return count
     }
 
+    private fun isConditionalOrHiddenVisibility(lowVis: String): Boolean =
+        lowVis == "false" ||
+            lowVis == "no" ||
+            lowVis.contains("script:") ||
+            lowVis.contains('{') ||
+            lowVis.contains("if ") ||
+            lowVis.contains("styling.") ||
+            lowVis.contains("!=") ||
+            lowVis.contains("==")
+
     private fun extractNumeric(raw: String): Float? {
         raw.toFloatOrNull()?.let { return it }
         ELSE_NUMBER_REGEX.find(raw)?.groupValues?.getOrNull(1)?.toFloatOrNull()?.let { return it }
@@ -468,25 +626,46 @@ object MseStyleParser {
     }
 
     private val NON_CARD_OVERLAY_BLACKLIST = listOf(
-        "slice", "loyalty", "flash", "dot", "mask", "pt", "stamp", "holo",
-        "crown", "nyx", "symbol", "icon", "watermark", "border", "overlay",
-        "arrow", "bar", "blend", "foil", "sample", "flip", "transform",
-        "dfc", "mdfc", "saga", "level", "class", "chapter", "pip", "mana",
-        "rare", "common", "uncommon", "mythic", "tombstone", "companion",
-        "mutate", "adventure", "lesson", "fuse", "split", "modal",
+        "slice", "loyalty", "flash", "mask", "stamp", "holo",
+        "crown", "symbol", "icon", "watermark", "border", "overlay",
+        "arrow", "blend", "foil", "sample", "pip", "mana",
+        "rare", "common", "uncommon", "mythic", "tombstone",
         "snow_overlay", "shadow", "glow", "logo",
     )
 
+    private val PT_OVERLAY_REGEX = Regex(
+        "(^|[_\\-/])pt([_\\-/.]|box|\\d)|^[wubrgmacl]pt\\.(png|jpg|jpeg|webp)$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val DOT_BAR_OVERLAY_REGEX = Regex(
+        "(^|[_\\-])(dot|bar)([_\\-.]|$)|flashdot",
+        RegexOption.IGNORE_CASE,
+    )
+
     /**
-     * Strict non-card overlay/icon/mask/symbol filename blacklist.
-     * Rejects tiny overlays such as `20slice.png`, `flashdot.png`, `loyalty.png`,
-     * `loyaltydown.png`, `loyaltynaught.png`, masks, stamps, symbols, and card-back/sample images.
+     * Precise non-card overlay/icon/mask/symbol filename blacklist.
+     * Rejects tiny overlays (`20slice.png`, `flashdot.png`, `loyalty.png`, `pt_box.png`,
+     * `holo_stamp.png`, `nyx_crown.png`, masks, stamps, symbols, card-back/sample images)
+     * while ALLOWING real full-card archetype frames (`wsaga.jpg`, `wmdfc.png`, `wadventure.jpg`,
+     * `wclass.png`, `wlevel.jpg`, `wnyx.jpg`, `wmutate.jpg`, `option.png`, `empty.png`).
      */
     fun isBlacklistedNonCardAsset(filenameOrPath: String): Boolean {
         val fileNameOnly = filenameOrPath.substringAfterLast('/').lowercase()
         if (fileNameOnly.isBlank()) return true
         if (fileNameOnly.contains("back") && !fileNameOnly.contains("background")) return true
+        if (PT_OVERLAY_REGEX.containsMatchIn(fileNameOnly)) return true
+        if (DOT_BAR_OVERLAY_REGEX.containsMatchIn(fileNameOnly)) return true
         return NON_CARD_OVERLAY_BLACKLIST.any { token -> fileNameOnly.contains(token) }
+    }
+
+    /**
+     * Identifies real MSE Power/Toughness box overlay assets (e.g., `wpt.png`, `upt.png`, `pt_box.png`).
+     */
+    fun isPtBoxAsset(filenameOrPath: String): Boolean {
+        val fileNameOnly = filenameOrPath.substringAfterLast('/').lowercase()
+        if (fileNameOnly.isBlank()) return false
+        return PT_OVERLAY_REGEX.containsMatchIn(fileNameOnly)
     }
 
     private fun extractFontNames(raw: String): List<String> {

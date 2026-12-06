@@ -360,12 +360,14 @@ class MseTemplateCatalogRepository(
 
     /**
      * 100% offline local disk lookup for cached frame PNG/JPG files in `filesDir/cached_frames/`.
-     * Never performs any network call.
+     * Strictly scoped per-style so Magic Old Border, Planeswalker, Saga, Battle, Future Sight,
+     * and Non-Magic templates NEVER collide with M15 frames. Never performs any network call.
      */
     fun loadCachedFrameVariantsForStyle(
         gameId: String,
         stylesheetId: String,
         folderName: String? = null,
+        expectLandscape: Boolean = false,
     ): List<FrameVariantOption> {
         val isMagic = gameId.equals("magic", ignoreCase = true)
         val candidateDirs = buildList {
@@ -377,7 +379,7 @@ class MseTemplateCatalogRepository(
                 add(File(cachedFramesDir, sanitizeCacheKey("$gameId-$stylesheetId")))
                 add(File(cachedFramesDir, sanitizeCacheKey(stylesheetId)))
             }
-            if (isMagic) {
+            if (isMagic && isM15AlteredFamily(stylesheetId, folderName)) {
                 add(File(cachedFramesDir, MAGIC_M15_CACHE_KEY))
                 add(File(cachedFramesDir, sanitizeCacheKey("magic-m15-altered.mse-style")))
             }
@@ -385,9 +387,13 @@ class MseTemplateCatalogRepository(
 
         for (dir in candidateDirs) {
             if (!dir.exists() || !dir.isDirectory) continue
-            val files = dir.listFiles()
-                ?.filter { it.isFile && it.length() > 128L && isImageFile(it.name) && !MseStyleParser.isBlacklistedNonCardAsset(it.name) }
-                .orEmpty()
+            val allDirFiles = dir.listFiles()?.filter { it.isFile && it.length() > 128L && isImageFile(it.name) }.orEmpty()
+            val ptFilesByKey = allDirFiles
+                .filter { it.name.startsWith("pt_", ignoreCase = true) }
+                .associateBy { it.nameWithoutExtension.removePrefix("pt_").lowercase() }
+            val files = allDirFiles.filter {
+                !it.name.startsWith("pt_", ignoreCase = true) && !MseStyleParser.isBlacklistedNonCardAsset(it.name)
+            }
             if (files.isEmpty()) continue
 
             val variants = linkedMapOf<String, FrameVariantOption>()
@@ -395,7 +401,8 @@ class MseTemplateCatalogRepository(
                 val rawKey = file.nameWithoutExtension
                 val cleanKey = normalizeVariantKey(rawKey, isMagic)
                 if (variants.containsKey(cleanKey)) continue
-                val decoded = inspectLocalFrameFile(file) ?: continue
+                val decoded = inspectLocalFrameFile(file, expectLandscape = expectLandscape) ?: continue
+                val ptFile = ptFilesByKey[cleanKey.lowercase()] ?: ptFilesByKey["default"]
                 variants[cleanKey] = FrameVariantOption(
                     key = cleanKey,
                     label = prettifyVariantLabel(cleanKey),
@@ -403,6 +410,8 @@ class MseTemplateCatalogRepository(
                     swatchColorHex = inferSwatchHex(cleanKey),
                     avgLuminance = decoded.avgLuminance,
                     localFilePath = file.absolutePath,
+                    ptBoxImageUrl = ptFile?.toURI()?.toString(),
+                    ptBoxLocalFilePath = ptFile?.absolutePath,
                 )
             }
             if (variants.isNotEmpty()) {
@@ -413,13 +422,15 @@ class MseTemplateCatalogRepository(
     }
 
     /**
-     * Extracts valid portrait base-frame PNG/JPG images from a locally imported `.mse-style` ZIP
-     * directly into `filesDir/cached_frames/local_<styleId>/` for immediate 100% offline display.
+     * Extracts valid full-card base-frame PNG/JPG images (and optional P/T box overlays)
+     * from a locally imported `.mse-style` ZIP directly into `filesDir/cached_frames/local_<styleId>/`
+     * for immediate 100% offline display.
      */
     fun extractLocalStyleZipFrames(
         styleId: String,
         zipBytes: ByteArray,
         gameId: String = "magic",
+        expectLandscape: Boolean = false,
     ): List<FrameVariantOption> {
         val isZip = zipBytes.size >= 4 &&
             zipBytes[0] == 0x50.toByte() &&
@@ -432,6 +443,7 @@ class MseTemplateCatalogRepository(
         val targetDir = File(cachedFramesDir, safeStyleKey).apply { mkdirs() }
         val isMagic = gameId.equals("magic", ignoreCase = true)
         val extracted = linkedMapOf<String, FrameVariantOption>()
+        val extractedPtBoxes = linkedMapOf<String, File>()
 
         runCatching {
             ZipInputStream(zipBytes.inputStream()).use { zis ->
@@ -439,31 +451,42 @@ class MseTemplateCatalogRepository(
                 while (entry != null) {
                     if (!entry.isDirectory) {
                         val fileName = entry.name.substringAfterLast('/')
-                        if (isImageFile(fileName) && !MseStyleParser.isBlacklistedNonCardAsset(fileName)) {
-                            val bytes = zis.readBytes()
-                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                            if (isValidPortraitCardDimensions(bounds.outWidth, bounds.outHeight)) {
-                                val rawKey = mapMagicFilenameToVariantKey(fileName, isMagic)
-                                if (!extracted.containsKey(rawKey)) {
-                                    val ext = fileName.substringAfterLast('.', "jpg").lowercase()
-                                    val outFile = File(targetDir, "${sanitizeCacheKey(rawKey)}.$ext")
-                                    outFile.writeBytes(bytes)
-                                    val sampleOpts = BitmapFactory.Options().apply { inSampleSize = 8 }
-                                    val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, sampleOpts)
-                                    val lum = thumb?.let { bmp ->
-                                        val l = computeBitmapAverageLuminance(bmp)
-                                        bmp.recycle()
-                                        l
-                                    } ?: 0.70f
-                                    extracted[rawKey] = FrameVariantOption(
-                                        key = rawKey,
-                                        label = prettifyVariantLabel(rawKey),
-                                        imageUrl = outFile.toURI().toString(),
-                                        swatchColorHex = inferSwatchHex(rawKey),
-                                        avgLuminance = lum,
-                                        localFilePath = outFile.absolutePath,
-                                    )
+                        if (isImageFile(fileName)) {
+                            if (MseStyleParser.isPtBoxAsset(fileName)) {
+                                val ptBytes = zis.readBytes()
+                                if (ptBytes.size > 128) {
+                                    val ptKey = mapPtFilenameToVariantKey(fileName)
+                                    val ext = fileName.substringAfterLast('.', "png").lowercase()
+                                    val ptOut = File(targetDir, "pt_${sanitizeCacheKey(ptKey)}.$ext")
+                                    ptOut.writeBytes(ptBytes)
+                                    extractedPtBoxes[ptKey] = ptOut
+                                }
+                            } else if (!MseStyleParser.isBlacklistedNonCardAsset(fileName)) {
+                                val bytes = zis.readBytes()
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                                if (isValidCardDimensions(bounds.outWidth, bounds.outHeight, expectLandscape = expectLandscape)) {
+                                    val rawKey = mapMagicFilenameToVariantKey(fileName, isMagic)
+                                    if (!extracted.containsKey(rawKey)) {
+                                        val ext = fileName.substringAfterLast('.', "jpg").lowercase()
+                                        val outFile = File(targetDir, "${sanitizeCacheKey(rawKey)}.$ext")
+                                        outFile.writeBytes(bytes)
+                                        val sampleOpts = BitmapFactory.Options().apply { inSampleSize = 8 }
+                                        val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, sampleOpts)
+                                        val lum = thumb?.let { bmp ->
+                                            val l = computeBitmapAverageLuminance(bmp)
+                                            bmp.recycle()
+                                            l
+                                        } ?: 0.70f
+                                        extracted[rawKey] = FrameVariantOption(
+                                            key = rawKey,
+                                            label = prettifyVariantLabel(rawKey),
+                                            imageUrl = outFile.toURI().toString(),
+                                            swatchColorHex = inferSwatchHex(rawKey),
+                                            avgLuminance = lum,
+                                            localFilePath = outFile.absolutePath,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -476,29 +499,44 @@ class MseTemplateCatalogRepository(
             Log.w(TAG, "Failed extracting frames from local .mse-style ZIP ($styleId): ${err.message}", err)
         }
 
-        return sortFrameVariants(extracted.values.toList(), gameId)
+        val withPt = extracted.values.map { opt ->
+            val ptFile = extractedPtBoxes[opt.key.lowercase()] ?: extractedPtBoxes["default"]
+            if (ptFile != null) {
+                opt.copy(
+                    ptBoxImageUrl = ptFile.toURI().toString(),
+                    ptBoxLocalFilePath = ptFile.absolutePath,
+                )
+            } else {
+                opt
+            }
+        }
+        return sortFrameVariants(withPt, gameId)
     }
 
     /**
-     * Strict Real Full-Card Frame Resolver for Offline Base-Frame Preview (ZERO fake Compose frames):
-     * - Step A (100% Offline First): Checks `filesDir/cached_frames/<styleKey>` and returns immediately
-     *   with `localFilePath` populated (zero network calls).
-     * - Step B (Direct Unmetered Raw CDN when Online): For Magic styles, downloads real base frames
-     *   directly from `raw.githubusercontent.com/MagicSetEditorPacks/Full-Magic-Pack/main/data/magic-m15-altered.mse-style/`
-     *   with ZERO GitHub REST `/contents` API rate-limit burn before falling back to folder listings.
-     * - Step C (Persistent Disk Cache): Saves every verified portrait card frame PNG/JPG to
-     *   `filesDir/cached_frames/` so future sessions work 100% offline.
+     * Strict Exact Per-Style Real Full-Card Frame Resolver (ZERO fake Compose frames):
+     * - Step A (100% Offline First): Checks `filesDir/cached_frames/<exactStyleCacheKey>` first.
+     * - Step B (Exact Style Assets First): Resolves frames parsed directly from this style's
+     *   `choice images:` / `default:`, then scans THIS style's own upstream folder & subdirs
+     *   (`cards`, `frames`, `bg`), then probes unmetered raw URLs inside THIS style's own folder,
+     *   then checks THIS style's own `dependsOn` packages.
+     * - Step C (Last-Resort M15 Fallback): Only if a portrait Magic style yields ZERO valid frames
+     *   in its own folder & dependencies does it fall back to `magic-m15-altered.mse-style`.
+     * - Step D (Persistent Disk Cache + P/T Box Cache): Validates dimensions (portrait or landscape)
+     *   and saves both base frames and real P/T box PNGs locally for 100% offline reuse.
      */
     suspend fun resolveOfflineFrameVariants(
         style: DiscoveredStyle,
         allowNetwork: Boolean = true,
     ): List<FrameVariantOption> =
         withContext(Dispatchers.IO) {
-            // Step A: 100% Offline First — inspect local disk cache before touching network
+            val expectLandscape = style.isLandscape
+            // Step A: 100% Offline First — inspect per-style local disk cache before touching network
             val localCached = loadCachedFrameVariantsForStyle(
                 gameId = style.gameId,
                 stylesheetId = style.stylesheetId,
                 folderName = style.folderName,
+                expectLandscape = expectLandscape,
             )
             if (localCached.isNotEmpty()) {
                 return@withContext localCached
@@ -508,12 +546,21 @@ class MseTemplateCatalogRepository(
             }
 
             val isMagic = style.gameId.equals("magic", ignoreCase = true)
-            val styleCacheKey = if (isMagic) {
-                MAGIC_M15_CACHE_KEY
-            } else {
-                sanitizeCacheKey(style.folderName.ifBlank { "${style.gameId}-${style.stylesheetId}" })
-            }
+            val styleCacheKey = resolveStyleCacheKey(
+                gameId = style.gameId,
+                stylesheetId = style.stylesheetId,
+                folderName = style.folderName,
+            )
             val candidates = linkedMapOf<String, FrameVariantOption>()
+            val discoveredPtUrls = linkedMapOf<String, String>()
+
+            // Capture explicit ptBoxImages parsed from the style file
+            if (style.packRepo.isNotBlank() && !style.isFromBridge) {
+                style.ptBoxImages.forEach { (ptKey, imgFile) ->
+                    val normKey = normalizeVariantKey(ptKey, isMagic)
+                    discoveredPtUrls[normKey] = resolveAssetUrlForStyle(style, imgFile)
+                }
+            }
 
             // 1. Direct choice images & default image parsed from `.mse-style/style`
             if (style.packRepo.isNotBlank() && !style.isFromBridge) {
@@ -545,19 +592,22 @@ class MseTemplateCatalogRepository(
                 }
             }
 
-            // Step B: Direct Unmetered Raw CDN for Magic styles (ZERO GitHub REST `/contents` calls!)
-            if (isMagic && (candidates.isEmpty() || style.usesScriptedBackground)) {
-                addDirectUnmeteredMagicRawFrames(candidates)
-            }
+            // 2. Own Style Folder & Subfolder Discovery FIRST (before any M15 fallback!)
+            if (candidates.isEmpty() && style.packRepo.isNotBlank() && !style.isFromBridge && style.folderName.isNotBlank()) {
+                val styleListing = fetchOrLoadFolderListing(
+                    repo = style.packRepo,
+                    branch = style.packBranch,
+                    relativeDataPath = style.folderName,
+                )
+                collectPtBoxUrlsFromListing(
+                    into = discoveredPtUrls,
+                    repo = style.packRepo,
+                    branch = style.packBranch,
+                    relativeDataPath = style.folderName,
+                    files = styleListing.imageFiles,
+                )
 
-            // 2. Folder & dependency discovery fallback (only if still empty and repo known)
-            if (candidates.isEmpty() && style.packRepo.isNotBlank() && !style.isFromBridge) {
                 if (isMagic) {
-                    val styleListing = fetchOrLoadFolderListing(
-                        repo = style.packRepo,
-                        branch = style.packBranch,
-                        relativeDataPath = style.folderName,
-                    )
                     addMagicBaseFrames(
                         into = candidates,
                         repo = style.packRepo,
@@ -565,61 +615,65 @@ class MseTemplateCatalogRepository(
                         relativeDataPath = style.folderName,
                         files = styleListing.imageFiles,
                     )
-
-                    if (candidates.isEmpty() && styleListing.subDirs.any { it.equals("cards", ignoreCase = true) }) {
-                        val cardsPath = "${style.folderName}/cards"
-                        val cardsListing = fetchOrLoadFolderListing(
+                    // Some Magic styles (e.g. Saga, Battle, Showcase, Planeswalker) use non-standard base frame filenames
+                    if (candidates.isEmpty()) {
+                        addNonMagicFolderFrames(
+                            into = candidates,
                             repo = style.packRepo,
                             branch = style.packBranch,
-                            relativeDataPath = cardsPath,
+                            relativeDataPath = style.folderName,
+                            files = styleListing.imageFiles,
+                        )
+                    }
+
+                    val subFolderPriority = listOf("cards", "frames", "bg")
+                    val matchingSubDirs = subFolderPriority.filter { target ->
+                        styleListing.subDirs.any { it.equals(target, ignoreCase = true) }
+                    }
+                    for (sub in matchingSubDirs) {
+                        if (candidates.isNotEmpty()) break
+                        val actualName = styleListing.subDirs.first { it.equals(sub, ignoreCase = true) }
+                        val subPath = "${style.folderName}/$actualName"
+                        val subListing = fetchOrLoadFolderListing(
+                            repo = style.packRepo,
+                            branch = style.packBranch,
+                            relativeDataPath = subPath,
+                        )
+                        collectPtBoxUrlsFromListing(
+                            into = discoveredPtUrls,
+                            repo = style.packRepo,
+                            branch = style.packBranch,
+                            relativeDataPath = subPath,
+                            files = subListing.imageFiles,
                         )
                         addMagicBaseFrames(
                             into = candidates,
                             repo = style.packRepo,
                             branch = style.packBranch,
-                            relativeDataPath = cardsPath,
-                            files = cardsListing.imageFiles,
+                            relativeDataPath = subPath,
+                            files = subListing.imageFiles,
                         )
-                    }
-
-                    if (candidates.isEmpty()) {
-                        val magicFallbackPaths = buildList {
-                            add("magic-m15-altered.mse-style")
-                            add("magic-modules.mse-include/cards")
-                            style.dependsOn.forEach { dep ->
-                                if (dep.endsWith(".mse-style") || dep.endsWith(".mse-include")) {
-                                    add(dep)
-                                    add("$dep/cards")
-                                }
-                            }
-                            add("magic-new.mse-style")
-                        }.distinct().take(4)
-
-                        for (relPath in magicFallbackPaths) {
-                            val rootPkg = relPath.substringBefore('/')
-                            val depRepo = findRepoForFolder(rootPkg) ?: "Full-Magic-Pack"
-                            val depBranch = findBranchForRepo(depRepo)
-                            val listing = fetchOrLoadFolderListing(
-                                repo = depRepo,
-                                branch = depBranch,
-                                relativeDataPath = relPath,
-                            )
-                            addMagicBaseFrames(
+                        if (candidates.isEmpty()) {
+                            addNonMagicFolderFrames(
                                 into = candidates,
-                                repo = depRepo,
-                                branch = depBranch,
-                                relativeDataPath = relPath,
-                                files = listing.imageFiles,
+                                repo = style.packRepo,
+                                branch = style.packBranch,
+                                relativeDataPath = subPath,
+                                files = subListing.imageFiles,
                             )
-                            if (candidates.isNotEmpty()) break
                         }
                     }
+
+                    // Direct unmetered raw probe inside THIS style's own folder (zero GitHub REST burn when rate-limited!)
+                    if (candidates.isEmpty()) {
+                        addDirectRawProbeForStyleFolder(
+                            into = candidates,
+                            repo = style.packRepo,
+                            branch = style.packBranch,
+                            folderName = style.folderName,
+                        )
+                    }
                 } else {
-                    val styleListing = fetchOrLoadFolderListing(
-                        repo = style.packRepo,
-                        branch = style.packBranch,
-                        relativeDataPath = style.folderName,
-                    )
                     addNonMagicFolderFrames(
                         into = candidates,
                         repo = style.packRepo,
@@ -628,7 +682,7 @@ class MseTemplateCatalogRepository(
                         files = styleListing.imageFiles,
                     )
 
-                    val subFolderPriority = listOf("cards", "frames", "bg")
+                    val subFolderPriority = listOf("cards", "frames", "bg", "card", "images")
                     val matchingSubDirs = subFolderPriority.filter { target ->
                         styleListing.subDirs.any { it.equals(target, ignoreCase = true) }
                     }
@@ -649,61 +703,253 @@ class MseTemplateCatalogRepository(
                         )
                         if (candidates.size >= 8) break
                     }
-
-                    if (candidates.isEmpty()) {
-                        val depFolders = style.dependsOn
-                            .filter { it.endsWith(".mse-style") || it.endsWith(".mse-include") }
-                            .distinct()
-                            .take(2)
-                        for (depFolder in depFolders) {
-                            val depRepo = findRepoForFolder(depFolder) ?: style.packRepo
-                            val depBranch = findBranchForRepo(depRepo)
-                            val depListing = fetchOrLoadFolderListing(
-                                repo = depRepo,
-                                branch = depBranch,
-                                relativeDataPath = depFolder,
-                            )
-                            addNonMagicFolderFrames(
-                                into = candidates,
-                                repo = depRepo,
-                                branch = depBranch,
-                                relativeDataPath = depFolder,
-                                files = depListing.imageFiles,
-                            )
-                            if (candidates.isNotEmpty()) break
-                        }
-                    }
                 }
             }
 
-            if (candidates.isEmpty()) {
+            // Validate candidates discovered from the style's own definition & folder
+            var validated = validateCandidateBatch(
+                candidates = candidates,
+                gameId = style.gameId,
+                styleCacheKey = styleCacheKey,
+                expectLandscape = expectLandscape,
+            )
+
+            // 3. Inspect THIS style's own `dependsOn` / `includeFiles` packages if own folder yielded zero valid frames
+            if (validated.isEmpty() && style.packRepo.isNotBlank() && !style.isFromBridge) {
+                val depCandidates = linkedMapOf<String, FrameVariantOption>()
+                val depPaths = buildList {
+                    style.dependsOn
+                        .filter { it.endsWith(".mse-style") || it.endsWith(".mse-include") }
+                        .forEach { dep ->
+                            add(dep)
+                            add("$dep/cards")
+                        }
+                }.distinct().take(4)
+
+                for (relPath in depPaths) {
+                    val rootPkg = relPath.substringBefore('/')
+                    val depRepo = findRepoForFolder(rootPkg) ?: style.packRepo
+                    val depBranch = findBranchForRepo(depRepo)
+                    val listing = fetchOrLoadFolderListing(
+                        repo = depRepo,
+                        branch = depBranch,
+                        relativeDataPath = relPath,
+                    )
+                    collectPtBoxUrlsFromListing(
+                        into = discoveredPtUrls,
+                        repo = depRepo,
+                        branch = depBranch,
+                        relativeDataPath = relPath,
+                        files = listing.imageFiles,
+                    )
+                    if (isMagic) {
+                        addMagicBaseFrames(depCandidates, depRepo, depBranch, relPath, listing.imageFiles)
+                        if (depCandidates.isEmpty()) {
+                            addNonMagicFolderFrames(depCandidates, depRepo, depBranch, relPath, listing.imageFiles)
+                        }
+                    } else {
+                        addNonMagicFolderFrames(depCandidates, depRepo, depBranch, relPath, listing.imageFiles)
+                    }
+                    if (depCandidates.isNotEmpty()) break
+                }
+                if (depCandidates.isNotEmpty()) {
+                    validated = validateCandidateBatch(
+                        candidates = depCandidates,
+                        gameId = style.gameId,
+                        styleCacheKey = styleCacheKey,
+                        expectLandscape = expectLandscape,
+                    )
+                }
+            }
+
+            // 4. Last-Resort Fallback ONLY for portrait Magic styles when own folder & deps had zero valid full-card frames
+            if (validated.isEmpty() && isMagic && !expectLandscape) {
+                val fallbackCandidates = linkedMapOf<String, FrameVariantOption>()
+                addDirectUnmeteredMagicRawFrames(fallbackCandidates)
+                validated = validateCandidateBatch(
+                    candidates = fallbackCandidates,
+                    gameId = style.gameId,
+                    styleCacheKey = styleCacheKey,
+                    expectLandscape = false,
+                )
+            }
+
+            if (validated.isEmpty()) {
                 return@withContext emptyList()
             }
 
-            // 3. MANDATORY PORTRAIT CARD BITMAP VALIDATION GATE + PERSISTENT LOCAL DISK CACHE:
-            val sortedCandidates = sortFrameVariants(candidates.values.toList(), style.gameId).take(12)
-            val validated = coroutineScope {
-                sortedCandidates.map { option ->
-                    async {
-                        val check = validatePortraitCardImage(
-                            url = option.imageUrl,
-                            styleCacheKey = styleCacheKey,
-                            variantKey = option.key,
-                        )
-                        if (check.valid) {
-                            option.copy(
-                                avgLuminance = check.avgLuminance,
-                                localFilePath = check.localFilePath,
-                            )
-                        } else {
-                            null
-                        }
-                    }
-                }.awaitAll().filterNotNull()
+            // 5. Cache matching P/T box overlays alongside base frames for Magic styles (non-blocking if absent)
+            if (isMagic && discoveredPtUrls.isEmpty() && style.packRepo.isNotBlank() && style.folderName.isNotBlank()) {
+                addDirectMagicPtBoxUrls(
+                    into = discoveredPtUrls,
+                    repo = style.packRepo,
+                    branch = style.packBranch,
+                    folderName = style.folderName,
+                )
             }
+            val enrichedWithPt = attachCachedPtBoxes(
+                variants = validated,
+                ptUrls = discoveredPtUrls,
+                styleCacheKey = styleCacheKey,
+            )
 
-            sortFrameVariants(validated, style.gameId)
+            sortFrameVariants(enrichedWithPt, style.gameId)
         }
+
+    private suspend fun validateCandidateBatch(
+        candidates: LinkedHashMap<String, FrameVariantOption>,
+        gameId: String,
+        styleCacheKey: String,
+        expectLandscape: Boolean,
+    ): List<FrameVariantOption> {
+        if (candidates.isEmpty()) return emptyList()
+        val sortedCandidates = sortFrameVariants(candidates.values.toList(), gameId).take(12)
+        return coroutineScope {
+            sortedCandidates.map { option ->
+                async {
+                    val check = validateCardFrameImage(
+                        url = option.imageUrl,
+                        styleCacheKey = styleCacheKey,
+                        variantKey = option.key,
+                        expectLandscape = expectLandscape,
+                    )
+                    if (check.valid) {
+                        option.copy(
+                            avgLuminance = check.avgLuminance,
+                            localFilePath = check.localFilePath,
+                        )
+                    } else {
+                        null
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+    }
+
+    private fun addDirectRawProbeForStyleFolder(
+        into: LinkedHashMap<String, FrameVariantOption>,
+        repo: String,
+        branch: String,
+        folderName: String,
+    ) {
+        val baseUrl = MseTemplateCatalog.buildRawDataUrl(repo, branch, folderName, "").trimEnd('/')
+        val probeSpecs = listOf(
+            Triple("colorless", "Colorless", "ccard.jpg"),
+            Triple("white", "White", "wcard.jpg"),
+            Triple("blue", "Blue", "ucard.jpg"),
+            Triple("black", "Black", "bcard.jpg"),
+            Triple("red", "Red", "rcard.jpg"),
+            Triple("green", "Green", "gcard.jpg"),
+            Triple("multicolor", "Gold", "mcard.jpg"),
+            Triple("artifact", "Artifact", "acard.jpg"),
+            Triple("land", "Land", "lcard.jpg"),
+        )
+        for ((key, label, fileName) in probeSpecs) {
+            if (!into.containsKey(key)) {
+                into[key] = FrameVariantOption(
+                    key = key,
+                    label = label,
+                    imageUrl = "$baseUrl/$fileName",
+                    swatchColorHex = inferSwatchHex(key),
+                )
+            }
+        }
+    }
+
+    private fun addDirectMagicPtBoxUrls(
+        into: LinkedHashMap<String, String>,
+        repo: String,
+        branch: String,
+        folderName: String,
+    ) {
+        val baseUrl = MseTemplateCatalog.buildRawDataUrl(repo, branch, folderName, "").trimEnd('/')
+        val ptMap = mapOf(
+            "colorless" to "cpt.png",
+            "white" to "wpt.png",
+            "blue" to "upt.png",
+            "black" to "bpt.png",
+            "red" to "rpt.png",
+            "green" to "gpt.png",
+            "multicolor" to "mpt.png",
+            "artifact" to "apt.png",
+            "land" to "lpt.png",
+        )
+        ptMap.forEach { (key, fileName) ->
+            into.putIfAbsent(key, "$baseUrl/$fileName")
+        }
+    }
+
+    private fun collectPtBoxUrlsFromListing(
+        into: LinkedHashMap<String, String>,
+        repo: String,
+        branch: String,
+        relativeDataPath: String,
+        files: List<String>,
+    ) {
+        files.filter { MseStyleParser.isPtBoxAsset(it) }.forEach { file ->
+            val key = mapPtFilenameToVariantKey(file)
+            into.putIfAbsent(
+                key,
+                MseTemplateCatalog.buildRawDataUrl(repo, branch, relativeDataPath, file),
+            )
+        }
+    }
+
+    private suspend fun attachCachedPtBoxes(
+        variants: List<FrameVariantOption>,
+        ptUrls: Map<String, String>,
+        styleCacheKey: String,
+    ): List<FrameVariantOption> {
+        if (ptUrls.isEmpty()) return variants
+        val dir = File(cachedFramesDir, sanitizeCacheKey(styleCacheKey)).apply { mkdirs() }
+        return coroutineScope {
+            variants.map { variant ->
+                async {
+                    val url = ptUrls[variant.key.lowercase()] ?: ptUrls["default"] ?: return@async variant
+                    val ptFile = File(dir, "pt_${sanitizeCacheKey(variant.key)}.png")
+                    if (ptFile.exists() && ptFile.length() > 128L) {
+                        return@async variant.copy(
+                            ptBoxImageUrl = url,
+                            ptBoxLocalFilePath = ptFile.absolutePath,
+                        )
+                    }
+                    val savedPath = downloadPtBoxToCache(url, ptFile)
+                    if (savedPath != null) {
+                        variant.copy(
+                            ptBoxImageUrl = url,
+                            ptBoxLocalFilePath = savedPath,
+                        )
+                    } else {
+                        variant
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    private suspend fun downloadPtBoxToCache(url: String, targetFile: File): String? {
+        return rawFetchSemaphore.withPermit {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "TCG-Studio-Android")
+                .get()
+                .build()
+            runCatching {
+                okHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val bytes = resp.body?.bytes() ?: return@use null
+                    if (bytes.size < 128) return@use null
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@use null
+                    targetFile.writeBytes(bytes)
+                    targetFile.absolutePath
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Optional P/T box download skipped for $url: ${err.message}")
+            }.getOrNull()
+        }
+    }
 
     private fun addDirectUnmeteredMagicRawFrames(into: LinkedHashMap<String, FrameVariantOption>) {
         val baseUrl = "https://raw.githubusercontent.com/MagicSetEditorPacks/Full-Magic-Pack/main/data/magic-m15-altered.mse-style"
@@ -730,11 +976,14 @@ class MseTemplateCatalogRepository(
         }
     }
 
-    private fun inspectLocalFrameFile(file: File): FrameImageValidationEntry? {
+    private fun inspectLocalFrameFile(
+        file: File,
+        expectLandscape: Boolean = false,
+    ): FrameImageValidationEntry? {
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (!isValidPortraitCardDimensions(bounds.outWidth, bounds.outHeight)) {
+            if (!isValidCardDimensions(bounds.outWidth, bounds.outHeight, expectLandscape = expectLandscape)) {
                 return null
             }
             val sampleOpts = BitmapFactory.Options().apply { inSampleSize = 8 }
@@ -756,6 +1005,22 @@ class MseTemplateCatalogRepository(
         }.getOrNull()
     }
 
+    private fun mapPtFilenameToVariantKey(fileName: String): String {
+        val base = fileName.substringBeforeLast('.').lowercase()
+        return when (base) {
+            "wpt", "white_pt" -> "white"
+            "upt", "blue_pt" -> "blue"
+            "bpt", "black_pt" -> "black"
+            "rpt", "red_pt" -> "red"
+            "gpt", "green_pt" -> "green"
+            "mpt", "gold_pt", "multi_pt" -> "multicolor"
+            "apt", "artifact_pt" -> "artifact"
+            "cpt", "colorless_pt" -> "colorless"
+            "lpt", "land_pt" -> "land"
+            else -> "default"
+        }
+    }
+
     private fun mapMagicFilenameToVariantKey(fileName: String, isMagic: Boolean): String {
         val base = fileName.substringBeforeLast('.').lowercase()
         if (!isMagic) return normalizeVariantKey(base, isMagic = false)
@@ -772,9 +1037,6 @@ class MseTemplateCatalogRepository(
             else -> normalizeVariantKey(base, isMagic = true)
         }
     }
-
-    private fun sanitizeCacheKey(raw: String): String =
-        raw.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "_").trim('_').ifEmpty { "default" }
 
     private suspend fun fetchAndParseGame(pack: CatalogPackConfig, folderName: String): DiscoveredGame? {
         val rawUrl = MseTemplateCatalog.buildRawDataUrl(pack.repo, pack.branch, folderName, "game")
@@ -800,7 +1062,42 @@ class MseTemplateCatalogRepository(
     private suspend fun fetchAndParseStyle(pack: CatalogPackConfig, folderName: String): DiscoveredStyle? {
         val rawUrl = MseTemplateCatalog.buildRawDataUrl(pack.repo, pack.branch, folderName, "style")
         val rawText = fetchRawText(rawUrl) ?: return null
-        val spec = MseStyleParser.parseStyleText(rawText, sourceLabel = folderName)
+        var spec = MseStyleParser.parseStyleText(rawText, sourceLabel = folderName)
+
+        // Merge styling fields / hitboxes from up to 2 direct `include file:` fragments when modular
+        if (spec.includeFiles.isNotEmpty() && (spec.hitboxes.size < 3 || spec.stylingFields.isEmpty())) {
+            val mergedHitboxes = spec.hitboxes.toMutableList()
+            val mergedStyling = spec.stylingFields.toMutableList()
+            val mergedFrames = LinkedHashMap(spec.baseFrameChoices)
+            val mergedPt = LinkedHashMap(spec.ptBoxImages)
+            val mergedFonts = LinkedHashSet(spec.referencedFonts)
+            for (incPath in spec.includeFiles.take(2)) {
+                val incUrl = MseTemplateCatalog.buildRawDataUrl(pack.repo, pack.branch, folderName, incPath)
+                val incText = fetchRawText(incUrl) ?: continue
+                val incSpec = MseStyleParser.parseStyleText(incText, sourceLabel = folderName)
+                incSpec.hitboxes.forEach { box ->
+                    if (mergedHitboxes.none { it.field.equals(box.field, ignoreCase = true) }) {
+                        mergedHitboxes.add(box)
+                    }
+                }
+                incSpec.stylingFields.forEach { sf ->
+                    if (mergedStyling.none { it.name.equals(sf.name, ignoreCase = true) }) {
+                        mergedStyling.add(sf)
+                    }
+                }
+                incSpec.baseFrameChoices.forEach { (k, v) -> mergedFrames.putIfAbsent(k, v) }
+                incSpec.ptBoxImages.forEach { (k, v) -> mergedPt.putIfAbsent(k, v) }
+                mergedFonts.addAll(incSpec.referencedFonts)
+            }
+            spec = spec.copy(
+                hitboxes = mergedHitboxes.sortedBy { it.zIndex },
+                stylingFields = mergedStyling,
+                baseFrameChoices = mergedFrames,
+                ptBoxImages = mergedPt,
+                referencedFonts = mergedFonts.toList(),
+            )
+        }
+
         val iconUrl = spec.iconFile?.let {
             MseTemplateCatalog.buildRawDataUrl(pack.repo, pack.branch, folderName, it)
         }
@@ -826,6 +1123,10 @@ class MseTemplateCatalogRepository(
             defaultFrameImage = spec.defaultFrameImage,
             usesScriptedBackground = spec.usesScriptedBackground,
             hitboxes = spec.hitboxes.map { MseHitboxRecord.fromDomain(it) },
+            stylingFields = spec.stylingFields.map { MseStylingFieldRecord.fromDomain(it) },
+            ptBoxImages = spec.ptBoxImages,
+            symbolFontPackage = spec.symbolFontPackage,
+            includeFiles = spec.includeFiles,
         )
     }
 
@@ -890,10 +1191,11 @@ class MseTemplateCatalogRepository(
         }
     }
 
-    private suspend fun validatePortraitCardImage(
+    private suspend fun validateCardFrameImage(
         url: String,
         styleCacheKey: String,
         variantKey: String,
+        expectLandscape: Boolean = false,
     ): FrameImageValidationEntry {
         diskCache.frameValidationCache[url]?.let { cached ->
             if (!cached.valid) return cached
@@ -919,7 +1221,7 @@ class MseTemplateCatalogRepository(
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                     val w = bounds.outWidth
                     val h = bounds.outHeight
-                    if (!isValidPortraitCardDimensions(w, h)) {
+                    if (!isValidCardDimensions(w, h, expectLandscape = expectLandscape)) {
                         return@use FrameImageValidationEntry(valid = false, width = w, height = h)
                     }
                     val sampleOpts = BitmapFactory.Options().apply { inSampleSize = 8 }
@@ -1352,6 +1654,33 @@ class MseTemplateCatalogRepository(
         private const val TAG = "MseTemplateCatalogRepo"
         const val MAGIC_M15_CACHE_KEY = "magic-m15-altered"
 
+        fun sanitizeCacheKey(raw: String): String =
+            raw.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "_").trim('_').ifEmpty { "default" }
+
+        /**
+         * Resolves a strictly isolated per-style cache key so Magic variants (Old Border,
+         * Planeswalker, Saga, Future Sight, Showcase, Battle) and Non-Magic styles NEVER
+         * overwrite or collide with `magic-m15-altered`.
+         */
+        fun resolveStyleCacheKey(
+            gameId: String,
+            stylesheetId: String,
+            folderName: String? = null,
+        ): String {
+            if (!folderName.isNullOrBlank()) return sanitizeCacheKey(folderName)
+            if (stylesheetId.isNotBlank()) return sanitizeCacheKey("$gameId-$stylesheetId")
+            return if (gameId.equals("magic", ignoreCase = true)) MAGIC_M15_CACHE_KEY else "default"
+        }
+
+        fun isM15AlteredFamily(stylesheetId: String, folderName: String? = null): Boolean {
+            val s = stylesheetId.trim().lowercase()
+            val f = folderName.orEmpty().trim().lowercase()
+            return s == "m15-altered" ||
+                s == "m15" ||
+                f == "magic-m15-altered.mse-style" ||
+                f == "magic-m15.mse-style"
+        }
+
         /**
          * Mandatory Portrait Card Bitmap Validation Gate:
          * Accepts ONLY real portrait TCG card base frames (`width >= 250`, `height >= 350`,
@@ -1362,6 +1691,22 @@ class MseTemplateCatalogRepository(
             if (width < 250 || height < 350) return false
             val ratio = height.toFloat() / width.toFloat()
             return ratio in 1.25f..1.65f
+        }
+
+        /**
+         * Orientation-aware full-card bitmap validation gate.
+         * Supports both standard portrait cards AND authentic landscape card templates
+         * (e.g., MTG Battles `523×375`, Planechase, horizontal sports/TCG cards).
+         */
+        fun isValidCardDimensions(
+            width: Int,
+            height: Int,
+            expectLandscape: Boolean = false,
+        ): Boolean {
+            if (!expectLandscape) return isValidPortraitCardDimensions(width, height)
+            if (width < 350 || height < 250) return false
+            val ratio = width.toFloat() / height.toFloat()
+            return ratio in 1.20f..1.72f
         }
     }
 }

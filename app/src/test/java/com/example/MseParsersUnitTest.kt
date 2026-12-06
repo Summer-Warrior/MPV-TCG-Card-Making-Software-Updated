@@ -481,6 +481,190 @@ class MseParsersUnitTest {
         assertTrue(!MseStyleParser.isBlacklistedNonCardAsset("wcard.jpg"))
         assertTrue(!MseStyleParser.isBlacklistedNonCardAsset("mcard.jpg"))
     }
+
+    @Test
+    fun stylingFieldsMultilineScriptsNonMagicFramesAndPtBoxParsing() {
+        val styleText = """
+            mse version: 2.0.0
+            game: yugioh
+            short name: Series 10 Custom
+            full name: Yu-Gi-Oh! Series 10 Custom
+            card width: 421
+            card height: 614
+            card dpi: 150
+            include file: /yugioh-common.mse-include/style
+            styling field:
+            	type: choice
+            	name: frame border
+            	description: Choose card border style
+            	initial: standard
+            	choice: standard
+            	choice: rush
+            	choice: anime
+            styling field:
+            	type: boolean
+            	name: foil overlay
+            	description: Enable foil sheen
+            	initial: no
+            card style:
+            	card type:
+            		left: 0
+            		top: 0
+            		width: 421
+            		height: 614
+            		default: normal.png
+            		choice images:
+            			normal: normal.png
+            			effect: effect.png
+            			synchro: synchro.png
+            	name:
+            		left:
+            			script: 32
+            		top:
+            			script: 28
+            		width: 340
+            		height: 36
+            		symbol font:
+            			name: yugioh-mana
+            	image:
+            		left: 49
+            		top: 112
+            		width: 322
+            		height: 322
+            	rule text:
+            		left: 34
+            		top: 460
+            		width: 353
+            		height: 110
+            	pt:
+            		left: 280
+            		top: 560
+            		width: 100
+            		height: 28
+            		choice images:
+            			white: wpt.png
+            			red: rpt.png
+        """.trimIndent()
+
+        val spec = MseStyleParser.parseStyleText(styleText, "yugioh-series10.mse-style")
+        assertTrue(spec.includeFiles.contains("/yugioh-common.mse-include/style"))
+        assertEquals("yugioh-mana", spec.symbolFontPackage)
+        assertEquals(2, spec.stylingFields.size)
+        val borderField = spec.stylingFields.first { it.name == "frame border" }
+        assertEquals("choice", borderField.type)
+        assertEquals("standard", borderField.initial)
+        assertEquals(listOf("standard", "rush", "anime"), borderField.choices)
+
+        assertEquals("normal.png", spec.defaultFrameImage)
+        assertEquals("synchro.png", spec.baseFrameChoices["synchro"])
+        assertEquals("wpt.png", spec.ptBoxImages["white"])
+        assertEquals("rpt.png", spec.ptBoxImages["red"])
+
+        val nameBox = spec.hitboxes.first { it.field == "name" }
+        assertEquals(32f, nameBox.left, 0.01f)
+        assertEquals(28f, nameBox.top, 0.01f)
+        assertTrue(spec.hasValidCompositeGeometry())
+
+        // Verify lossless MseSetDocument styling option persistence
+        val doc = MseSetParser.createBlankArchive(game = "yugioh", stylesheet = "series10").document
+            .withStylingOptionUpdated("yugioh-series10", "frame border", "rush")
+            .withStylingOptionUpdated("yugioh-series10", "foil overlay", "yes")
+        val stylingVals = doc.stylingValuesFor("yugioh-series10")
+        assertEquals("rush", stylingVals["frame border"])
+        assertEquals("yes", stylingVals["foil overlay"])
+
+        val roundTripped = MseSetParser.parseSetText(MseSetParser.serializeSetText(doc))
+        assertEquals("rush", roundTripped.stylingValuesFor("yugioh-series10")["frame border"])
+        assertEquals("yes", roundTripped.stylingValuesFor("yugioh-series10")["foil overlay"])
+    }
+
+    @Test
+    fun archetypeFramesAllowedWhileOverlaysRejectedAndPtBoxesRecognized() {
+        val archetypeFrames = listOf(
+            "wsaga.jpg",
+            "wmdfc.png",
+            "wadventure.jpg",
+            "wclass.png",
+            "wlevel.jpg",
+            "wnyx.jpg",
+            "wmutate.jpg",
+            "ufuture.png",
+        )
+        for (name in archetypeFrames) {
+            assertTrue(
+                "Real archetype base frame '$name' must NOT be blacklisted",
+                !MseStyleParser.isBlacklistedNonCardAsset(name),
+            )
+        }
+
+        val ptAssets = listOf("wpt.png", "upt.png", "bpt.png", "rpt.png", "gpt.png", "pt_box.png")
+        for (pt in ptAssets) {
+            assertTrue("Expected '$pt' to be recognized as P/T box asset", MseStyleParser.isPtBoxAsset(pt))
+            assertTrue("P/T overlay '$pt' must remain excluded from full base frames", MseStyleParser.isBlacklistedNonCardAsset(pt))
+        }
+    }
+
+    @Test
+    fun landscapeCardDimensionsAndPerStyleCacheKeyIsolation() {
+        // Landscape Battle / Planechase cards (523x375)
+        assertTrue(
+            com.example.data.mse.MseTemplateCatalogRepository.isValidCardDimensions(523, 375, expectLandscape = true)
+        )
+        assertTrue(
+            !com.example.data.mse.MseTemplateCatalogRepository.isValidPortraitCardDimensions(523, 375)
+        )
+        // Portrait cards still validated strictly
+        assertTrue(
+            com.example.data.mse.MseTemplateCatalogRepository.isValidCardDimensions(375, 523, expectLandscape = false)
+        )
+
+        // Per-style cache keys must NOT collapse distinct Magic styles into magic-m15-altered
+        val oldKey = com.example.data.mse.MseTemplateCatalogRepository.resolveStyleCacheKey(
+            gameId = "magic",
+            stylesheetId = "old",
+            folderName = "magic-old.mse-style",
+        )
+        val sagaKey = com.example.data.mse.MseTemplateCatalogRepository.resolveStyleCacheKey(
+            gameId = "magic",
+            stylesheetId = "m15-saga",
+            folderName = "magic-m15-saga.mse-style",
+        )
+        val m15Key = com.example.data.mse.MseTemplateCatalogRepository.resolveStyleCacheKey(
+            gameId = "magic",
+            stylesheetId = "m15-altered",
+            folderName = "magic-m15-altered.mse-style",
+        )
+        assertTrue(oldKey != m15Key)
+        assertTrue(sagaKey != m15Key)
+        assertTrue(oldKey != sagaKey)
+        assertTrue(
+            !com.example.data.mse.MseTemplateCatalogRepository.isM15AlteredFamily("old", "magic-old.mse-style")
+        )
+        assertTrue(
+            com.example.data.mse.MseTemplateCatalogRepository.isM15AlteredFamily("m15-altered", "magic-m15-altered.mse-style")
+        )
+    }
+
+    @Test
+    fun formatMseDisplayTextHandlesItalicBoldSymbolsAndCardname() {
+        val formatted = com.example.ui.workspace.formatMseDisplayText(
+            raw = "<kw-a>Flying</kw-a>\n<sym>2W</sym>, {T}: ~ deals <b>3</b> damage. <i>(Combat only.)</i>",
+            cardName = "Sunblade Angel",
+            isCastingCostField = false,
+        )
+        val text = formatted.text
+        assertTrue("Should replace ~ with card name", text.contains("Sunblade Angel"))
+        assertTrue("Should strip raw XML tags", !text.contains("<kw-a>") && !text.contains("<i>") && !text.contains("<b>") && !text.contains("<sym>"))
+        assertTrue("Should contain bold and italic spans", formatted.spanStyles.size >= 3)
+
+        val costFormatted = com.example.ui.workspace.formatMseDisplayText(
+            raw = "2WU",
+            cardName = "Test",
+            isCastingCostField = true,
+        )
+        assertTrue("Casting cost should produce colored mana spans", costFormatted.spanStyles.size == 3)
+    }
 }
+
 
 

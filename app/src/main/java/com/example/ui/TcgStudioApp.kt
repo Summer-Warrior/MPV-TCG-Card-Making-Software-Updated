@@ -402,6 +402,7 @@ fun TcgStudioApp(
                         onGenerateFrameworkScaffold = viewModel::generateAndValidateFrameworkScaffold,
                         onOpenOfficialSetComparison = { navController.navigate(StudioRoutes.SET_COMPARISON) },
                         onOpenUsageReports = { navController.navigate(StudioRoutes.USAGE_REPORTS) },
+                        onEnsureCatalogSynced = viewModel::ensureCatalogSyncedIfOnline,
                         betaNewCount = betaRadarState.newCount,
                     )
                 }
@@ -470,6 +471,7 @@ fun TcgStudioApp(
                             onClearCardArt = viewModel::clearActiveCardArt,
                             onUpdateSetInfo = viewModel::updateSetInfo,
                             onSwitchStylesheet = viewModel::switchStylesheet,
+                            onUpdateStylingOption = viewModel::updateStylingOption,
                             onAddKeyword = viewModel::addKeyword,
                             onUpdateKeyword = viewModel::updateKeyword,
                             onDeleteKeyword = viewModel::deleteKeyword,

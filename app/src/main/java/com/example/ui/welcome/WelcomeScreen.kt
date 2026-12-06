@@ -105,6 +105,7 @@ fun WelcomeScreen(
     onGenerateFrameworkScaffold: (UniversalCardFramework) -> Unit = {},
     onOpenOfficialSetComparison: () -> Unit = {},
     onOpenUsageReports: () -> Unit = {},
+    onEnsureCatalogSynced: () -> Unit = {},
     betaNewCount: Int = 0,
     modifier: Modifier = Modifier,
 ) {
@@ -283,67 +284,88 @@ fun WelcomeScreen(
             }
         }
 
-        // ---- Primary MSE Welcome Actions ----
+        // ---- Authentic Desktop MSE2 2×2 Primary Welcome Grid ----
         item {
-            WelcomeActionCard(
-                icon = Icons.Default.AddBox,
-                title = stringResource(R.string.welcome_new_set),
-                subtitle = stringResource(R.string.welcome_new_set_desc),
-                emphasized = true,
-                onClick = { showNewSetWizard = true },
-                modifier = Modifier.testTag("welcome_new_set_card"),
-            )
-        }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MseWelcomeGridTile(
+                        icon = Icons.Default.AddBox,
+                        title = stringResource(R.string.welcome_new_set),
+                        subtitle = "Create a new set",
+                        emphasized = true,
+                        onClick = { showNewSetWizard = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("welcome_new_set_card"),
+                    )
+                    MseWelcomeGridTile(
+                        icon = Icons.Default.FolderOpen,
+                        title = stringResource(R.string.welcome_open_set),
+                        subtitle = "Browse .mse-set",
+                        emphasized = false,
+                        onClick = {
+                            openSetLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("welcome_open_set_card"),
+                    )
+                }
 
-        item {
-            WelcomeActionCard(
-                icon = Icons.Default.FolderOpen,
-                title = stringResource(R.string.welcome_open_set),
-                subtitle = stringResource(R.string.welcome_open_set_desc),
-                emphasized = false,
-                onClick = {
-                    openSetLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-                },
-                modifier = Modifier.testTag("welcome_open_set_card"),
-            )
-        }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val lastSet = recentSets.firstOrNull()
+                    if (lastSet != null) {
+                        MseWelcomeGridTile(
+                            icon = Icons.Default.History,
+                            title = stringResource(R.string.welcome_open_last),
+                            subtitle = lastSet.title,
+                            emphasized = false,
+                            onClick = { onOpenRecentSet(lastSet) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("welcome_open_last_card"),
+                        )
+                    } else {
+                        MseWelcomeGridTile(
+                            icon = Icons.Default.Insights,
+                            title = "Usage Reports",
+                            subtitle = "Telemetry & playtests",
+                            emphasized = false,
+                            onClick = onOpenUsageReports,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("welcome_usage_reports_card"),
+                        )
+                    }
+                    MseWelcomeGridTile(
+                        icon = Icons.Default.CompareArrows,
+                        title = "Official Sets",
+                        subtitle = "Compare & split-off",
+                        emphasized = false,
+                        onClick = onOpenOfficialSetComparison,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("welcome_official_sets_card"),
+                    )
+                }
 
-        // Quick "Open Last Set" action when at least one real recent set exists
-        recentSets.firstOrNull()?.let { lastSet ->
-            item {
-                WelcomeActionCard(
-                    icon = Icons.Default.History,
-                    title = "${stringResource(R.string.welcome_open_last)}: ${lastSet.title}",
-                    subtitle = "${MseTemplateCatalog.displayGameName(lastSet.game, discoveredGames)} • ${lastSet.stylesheet} • ${lastSet.cardCount} card(s)",
-                    emphasized = false,
-                    onClick = { onOpenRecentSet(lastSet) },
-                    modifier = Modifier.testTag("welcome_open_last_card"),
-                )
+                if (recentSets.isNotEmpty()) {
+                    WelcomeActionCard(
+                        icon = Icons.Default.Insights,
+                        title = stringResource(R.string.welcome_usage_reports_title),
+                        subtitle = stringResource(R.string.welcome_usage_reports_desc),
+                        emphasized = false,
+                        onClick = onOpenUsageReports,
+                        modifier = Modifier.testTag("welcome_usage_reports_card"),
+                    )
+                }
             }
-        }
-
-        // ---- Official Sets, Comparison & Fan-Fiction Split-Off Sets ----
-        item {
-            WelcomeActionCard(
-                icon = Icons.Default.CompareArrows,
-                title = stringResource(R.string.welcome_official_sets_title),
-                subtitle = stringResource(R.string.welcome_official_sets_desc),
-                emphasized = false,
-                onClick = onOpenOfficialSetComparison,
-                modifier = Modifier.testTag("welcome_official_sets_card"),
-            )
-        }
-
-        // ---- Custom Card Usage & Interaction Telemetry Reports ----
-        item {
-            WelcomeActionCard(
-                icon = Icons.Default.Insights,
-                title = stringResource(R.string.welcome_usage_reports_title),
-                subtitle = stringResource(R.string.welcome_usage_reports_desc),
-                emphasized = false,
-                onClick = onOpenUsageReports,
-                modifier = Modifier.testTag("welcome_usage_reports_card"),
-            )
         }
 
         // ---- Secondary Tools Row ----
@@ -467,6 +489,7 @@ fun WelcomeScreen(
             styles = discoveredStyles,
             syncState = catalogSyncState,
             onRefreshCatalog = onRefreshCatalog,
+            onEnsureCatalogSynced = onEnsureCatalogSynced,
             onToggleOptInPack = onToggleOptInPack,
             onDismiss = { showNewSetWizard = false },
             onCreateSet = { title, gameId, styleOption ->
@@ -480,6 +503,78 @@ fun WelcomeScreen(
             },
             onGenerateFrameworkScaffold = onGenerateFrameworkScaffold,
         )
+    }
+}
+
+@Composable
+private fun MseWelcomeGridTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    emphasized: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = if (emphasized) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (emphasized) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            },
+        ),
+        modifier = modifier.clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = if (emphasized) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = if (emphasized) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.padding(9.dp),
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

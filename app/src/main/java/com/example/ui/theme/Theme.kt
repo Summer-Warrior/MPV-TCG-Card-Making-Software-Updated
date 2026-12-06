@@ -149,6 +149,14 @@ val StudioShapes = Shapes(
     extraLarge = RoundedCornerShape(24.dp),
 )
 
+val MseDesktopShapes = Shapes(
+    extraSmall = RoundedCornerShape(2.dp),
+    small = RoundedCornerShape(4.dp),
+    medium = RoundedCornerShape(6.dp),
+    large = RoundedCornerShape(8.dp),
+    extraLarge = RoundedCornerShape(12.dp),
+)
+
 @Composable
 fun TcgStudioTheme(
     darkTheme: Boolean = true,
@@ -159,10 +167,14 @@ fun TcgStudioTheme(
         WorkspaceVisualTheme.MSE_DESIGNER -> if (darkTheme) StudioDarkColorScheme else StudioLightColorScheme
         WorkspaceVisualTheme.DATA_EDITOR_X_CODER -> if (darkTheme) DataEditorXDarkColorScheme else DataEditorXLightColorScheme
     }
+    val shapes = when (workspaceTheme) {
+        WorkspaceVisualTheme.MSE_DESIGNER -> MseDesktopShapes
+        WorkspaceVisualTheme.DATA_EDITOR_X_CODER -> StudioShapes
+    }
     MaterialTheme(
         colorScheme = colorScheme,
         typography = StudioTypography,
-        shapes = StudioShapes,
+        shapes = shapes,
         content = content,
     )
 }

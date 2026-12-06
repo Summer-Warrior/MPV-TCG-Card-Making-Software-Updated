@@ -220,7 +220,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 container.fontCatalogRepository.updateDiscoveredPackFonts(packFonts)
             }
         }
-        // Re-resolve active style spec & locally cached offline frame when catalog updates (zero network calls)
+        // Re-resolve active style spec & offline frame when catalog updates
         viewModelScope.launch {
             discoveredStyles.collect {
                 val active = archive.value ?: return@collect
@@ -230,8 +230,8 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 )
                 if (matched != null) {
                     val currentKey = "${matched.packRepo}:${matched.folderName}"
-                    if (_offlineFrame.value?.styleKey != currentKey) {
-                        resolveOfflineBaseFrameForStyle(matched, allowNetwork = false)
+                    if (_offlineFrame.value?.styleKey != currentKey || _offlineFrame.value?.variants.isNullOrEmpty()) {
+                        resolveOfflineBaseFrameForStyle(matched, allowNetwork = isDeviceOnline.value)
                     }
                 }
             }
@@ -254,6 +254,18 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
             _messages.tryEmit(
                 "Catalog synced: ${state.syncedGamesCount} games • ${state.syncedStylesCount} styles"
             )
+        }
+    }
+
+    /**
+     * Triggered when the user opens the New Set wizard or Style browser while online
+     * and the local catalog cache is still empty.
+     */
+    fun ensureCatalogSyncedIfOnline() {
+        if (!container.networkConnectivityMonitor.checkIsOnlineNow()) return
+        if (discoveredStyles.value.isNotEmpty() || catalogSyncState.value.isSyncing) return
+        viewModelScope.launch {
+            container.mseTemplateCatalogRepository.syncCatalog(forceRefresh = false)
         }
     }
 
@@ -293,13 +305,15 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
         val matched = container.mseTemplateCatalogRepository.findStyle(gameId, stylesheetId)
         val targetStyle = matched ?: DiscoveredStyle(
             stylesheetId = stylesheetId,
-            folderName = if (gameId.equals("magic", ignoreCase = true)) "magic-m15-altered.mse-style" else "$gameId-$stylesheetId.mse-style",
+            folderName = "$gameId-$stylesheetId.mse-style",
             gameId = gameId,
             fullName = styleSpec.value.fullName,
             shortName = styleSpec.value.shortName,
             packRepo = if (gameId.equals("magic", ignoreCase = true)) "Full-Magic-Pack" else "Full-Non-Magic-Pack",
             packBranch = "main",
             packLabel = if (gameId.equals("magic", ignoreCase = true)) "Full-Magic-Pack" else "Full-Non-Magic-Pack",
+            cardWidthPx = styleSpec.value.cardWidthPx,
+            cardHeightPx = styleSpec.value.cardHeightPx,
             usesScriptedBackground = true,
         )
         viewModelScope.launch {
@@ -324,7 +338,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
             if (variants.isNotEmpty()) {
                 _messages.tryEmit("Cached ${variants.size} real card frame(s) locally for 100% offline use.")
             } else {
-                _messages.tryEmit("No portrait base-frame images found upstream for '${targetStyle.displayName}'. Import a local .mse-style ZIP instead.")
+                _messages.tryEmit("No card base-frame images found upstream for '${targetStyle.displayName}'. Import a local .mse-style ZIP instead.")
             }
         }
     }
@@ -343,6 +357,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
         }
         val gameId = style?.gameId ?: activeArchive?.document?.game.orEmpty().ifBlank { "magic" }
         val stylesheetId = style?.stylesheetId ?: activeArchive?.document?.stylesheet.orEmpty().ifBlank { "m15-altered" }
+        val expectLandscape = style?.isLandscape ?: styleSpec.value.isLandscape
         val styleKey = if (style != null) {
             "${style.packRepo}:${style.folderName}"
         } else {
@@ -355,6 +370,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                     gameId = gameId,
                     stylesheetId = stylesheetId,
                     folderName = style?.folderName,
+                    expectLandscape = expectLandscape,
                 )
             }
             if (cachedLocal.isNotEmpty()) {
@@ -367,7 +383,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 )
                 return@launch
             }
-            if (!allowNetwork || style == null) {
+            if (!allowNetwork) {
                 _offlineFrame.value = ResolvedOfflineFrame(
                     styleKey = styleKey,
                     variants = emptyList(),
@@ -377,6 +393,20 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 return@launch
             }
 
+            val effectiveStyle = style ?: DiscoveredStyle(
+                stylesheetId = stylesheetId,
+                folderName = "$gameId-$stylesheetId.mse-style",
+                gameId = gameId,
+                fullName = styleSpec.value.fullName,
+                shortName = styleSpec.value.shortName,
+                packRepo = if (gameId.equals("magic", ignoreCase = true)) "Full-Magic-Pack" else "Full-Non-Magic-Pack",
+                packBranch = "main",
+                packLabel = if (gameId.equals("magic", ignoreCase = true)) "Full-Magic-Pack" else "Full-Non-Magic-Pack",
+                cardWidthPx = styleSpec.value.cardWidthPx,
+                cardHeightPx = styleSpec.value.cardHeightPx,
+                usesScriptedBackground = true,
+            )
+
             _offlineFrame.value = ResolvedOfflineFrame(
                 styleKey = styleKey,
                 variants = emptyList(),
@@ -384,7 +414,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 isLoading = true,
             )
             val variants = container.mseTemplateCatalogRepository.resolveOfflineFrameVariants(
-                style = style,
+                style = effectiveStyle,
                 allowNetwork = true,
             )
             val inferredKey = inferActiveVariantKeyForCurrentCard(variants)
@@ -673,7 +703,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 discoveredStyle = styleOption,
             )
             _renderState.value = CardRenderState.Idle
-            resolveOfflineBaseFrameForStyle(styleOption)
+            resolveOfflineBaseFrameForStyle(styleOption, allowNetwork = isDeviceOnline.value)
             onOpened()
             if (_bridgeHealth.value is BridgeHealthState.Online) {
                 requestBridgeRender()
@@ -712,7 +742,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 matchedDiscoveredStyle = matchedStyle,
             )
             _renderState.value = CardRenderState.Idle
-            resolveOfflineBaseFrameForStyle(matchedStyle)
+            resolveOfflineBaseFrameForStyle(matchedStyle, allowNetwork = isDeviceOnline.value)
             _messages.tryEmit("Created '${title.ifBlank { framework.effectiveShortName }}' using ${framework.name} framework.")
             onOpened()
             if (_bridgeHealth.value is BridgeHealthState.Online) {
@@ -749,7 +779,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 discoveredStyle = matchedStyle,
             )
             _renderState.value = CardRenderState.Idle
-            resolveOfflineBaseFrameForStyle(matchedStyle)
+            resolveOfflineBaseFrameForStyle(matchedStyle, allowNetwork = isDeviceOnline.value)
             _messages.tryEmit(
                 "Created Split-Off Set '${splitOffTitle.ifBlank { officialSet.setName }}' with ${officialSet.cards.size}/${officialSet.cards.size} Canon Original cards preserved (art strictly blank)."
             )
@@ -795,7 +825,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 targetFramework = framework,
                 discoveredStyle = matchedStyle,
             )
-            resolveOfflineBaseFrameForStyle(matchedStyle)
+            resolveOfflineBaseFrameForStyle(matchedStyle, allowNetwork = isDeviceOnline.value)
             _messages.tryEmit("Switched workspace framework to ${framework.name}.")
         }
     }
@@ -812,7 +842,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 discoveredStyle = discoveredStyle,
             )
             if (discoveredStyle != null) {
-                resolveOfflineBaseFrameForStyle(discoveredStyle)
+                resolveOfflineBaseFrameForStyle(discoveredStyle, allowNetwork = isDeviceOnline.value)
             }
             _messages.tryEmit("Applied field mapping (${fieldMapping.size} field(s) mapped; Canon Originals preserved).")
         }
@@ -888,7 +918,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 if (matched != null) {
                     container.mseWorkspaceRepository.applyDiscoveredStyleSpec(matched)
                 }
-                resolveOfflineBaseFrameForStyle(matched)
+                resolveOfflineBaseFrameForStyle(matched, allowNetwork = isDeviceOnline.value)
                 _messages.tryEmit("Opened ${loaded.document.setTitle} (${loaded.document.cards.size} cards)")
                 onOpened()
                 if (_bridgeHealth.value is BridgeHealthState.Online) {
@@ -912,7 +942,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                     if (matched != null) {
                         container.mseWorkspaceRepository.applyDiscoveredStyleSpec(matched)
                     }
-                    resolveOfflineBaseFrameForStyle(matched)
+                    resolveOfflineBaseFrameForStyle(matched, allowNetwork = isDeviceOnline.value)
                     onOpened()
                     if (_bridgeHealth.value is BridgeHealthState.Online) {
                         requestBridgeRender()
@@ -961,6 +991,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                             styleId = parsed.stylesheetId,
                             zipBytes = rawBytes,
                             gameId = parsed.game,
+                            expectLandscape = parsed.isLandscape,
                         )
                     }
                     if (extracted.isNotEmpty()) {
@@ -990,8 +1021,17 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
             container.settingsRepository.updateEngineSplit(option.engineSplit)
             container.settingsRepository.updatePhysicalProfile(option.physicalProfile)
             container.mseWorkspaceRepository.switchStylesheet(option)
-            resolveOfflineBaseFrameForStyle(option)
+            resolveOfflineBaseFrameForStyle(option, allowNetwork = isDeviceOnline.value)
             _messages.tryEmit("Style set to ${option.displayName}.")
+            if (_bridgeHealth.value is BridgeHealthState.Online) {
+                requestBridgeRender()
+            }
+        }
+    }
+
+    fun updateStylingOption(optionKey: String, optionValue: String) {
+        viewModelScope.launch {
+            container.mseWorkspaceRepository.updateStylingOption(optionKey, optionValue)
             if (_bridgeHealth.value is BridgeHealthState.Online) {
                 requestBridgeRender()
             }

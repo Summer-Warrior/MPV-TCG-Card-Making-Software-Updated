@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -39,7 +40,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -88,6 +91,7 @@ fun StyleTabContent(
     missingFontCount: Int,
     onRefreshCatalog: () -> Unit,
     onSwitchStylesheet: (DiscoveredStyle) -> Unit,
+    onUpdateStylingOption: (optionKey: String, optionValue: String) -> Unit = { _, _ -> },
     onSelectUniversalFramework: (UniversalCardFramework) -> Unit = {},
     onGenerateFrameworkScaffold: (UniversalCardFramework) -> Unit = {},
     onOpenFieldMapper: () -> Unit = {},
@@ -240,25 +244,162 @@ fun StyleTabContent(
             }
         }
 
-        // ---- Physical Card Dimensions Profile ----
+        // ---- Authentic Desktop MSE2 Styling Options Inspector (Real `.mse-style` `styling field:` entries) ----
         item(span = { GridItemSpan(2) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Physical 1:1 Card Profile",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            val activeStyleFields = remember(styleSpec, activeDiscoveredStyle) {
+                styleSpec.stylingFields.ifEmpty {
+                    activeDiscoveredStyle?.toStyleSpec()?.stylingFields.orEmpty()
+                }
+            }
+            val stylingKey = "${archive.document.game}-${archive.document.stylesheet}"
+            val currentStylingValues = remember(archive.document.nodes, stylingKey, archive.document.stylesheet) {
+                archive.document.stylingValuesFor(stylingKey) +
+                    archive.document.stylingValuesFor(archive.document.stylesheet)
+            }
+
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("mse_styling_options_inspector"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PhysicalCardProfile.entries.forEach { profile ->
-                        FilterChip(
-                            selected = settings.physicalProfile == profile,
-                            onClick = { onUpdatePhysicalProfile(profile) },
-                            label = { Text(profile.label) },
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Styling Options (${activeStyleFields.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
                         )
+                        Text(
+                            text = if (styleSpec.isLandscape) "Landscape" else "Portrait",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    if (activeStyleFields.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        activeStyleFields.take(16).forEach { field ->
+                            val currentVal = currentStylingValues[field.name.lowercase()]
+                                ?: field.initial.orEmpty()
+                            val fieldType = field.type.lowercase()
+                            val displayName = field.name.split(' ', '_')
+                                .filter { it.isNotBlank() }
+                                .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+
+                            when {
+                                fieldType == "boolean" -> {
+                                    val isChecked = currentVal.equals("yes", ignoreCase = true) ||
+                                        currentVal.equals("true", ignoreCase = true)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("styling_opt_${field.name.replace(' ', '_')}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = displayName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                            if (!field.description.isNullOrBlank()) {
+                                                Text(
+                                                    text = field.description,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        Switch(
+                                            checked = isChecked,
+                                            onCheckedChange = { checked ->
+                                                onUpdateStylingOption(field.name, if (checked) "yes" else "no")
+                                            },
+                                        )
+                                    }
+                                }
+
+                                fieldType == "choice" && field.choices.isNotEmpty() -> {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.testTag("styling_opt_${field.name.replace(' ', '_')}"),
+                                    ) {
+                                        Text(
+                                            text = displayName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            field.choices.take(12).forEach { choice ->
+                                                FilterChip(
+                                                    selected = currentVal.equals(choice, ignoreCase = true),
+                                                    onClick = { onUpdateStylingOption(field.name, choice) },
+                                                    label = { Text(choice, style = MaterialTheme.typography.labelSmall) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                fieldType != "info" -> {
+                                    OutlinedTextField(
+                                        value = currentVal,
+                                        onValueChange = { onUpdateStylingOption(field.name, it) },
+                                        label = { Text(displayName) },
+                                        placeholder = field.description?.let { desc -> { Text(desc, maxLines = 1) } },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("styling_opt_${field.name.replace(' ', '_')}"),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "This stylesheet has no custom styling fields declared; physical 1:1 profile and typography overrides below apply directly.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text(
+                        text = "Physical 1:1 Card Profile",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PhysicalCardProfile.entries.forEach { profile ->
+                            FilterChip(
+                                selected = settings.physicalProfile == profile,
+                                onClick = { onUpdatePhysicalProfile(profile) },
+                                label = { Text(profile.label) },
+                            )
+                        }
                     }
                 }
             }

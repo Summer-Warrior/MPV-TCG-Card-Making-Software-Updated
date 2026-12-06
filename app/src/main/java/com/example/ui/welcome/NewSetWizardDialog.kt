@@ -43,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +85,7 @@ fun NewSetWizardDialog(
     styles: List<DiscoveredStyle>,
     syncState: CatalogSyncState,
     onRefreshCatalog: () -> Unit,
+    onEnsureCatalogSynced: () -> Unit = {},
     onToggleOptInPack: (CatalogPackFilter, Boolean) -> Unit,
     onDismiss: () -> Unit,
     onCreateSet: (title: String, gameId: String, styleOption: DiscoveredStyle) -> Unit,
@@ -91,6 +93,9 @@ fun NewSetWizardDialog(
     onCreateSetFromFramework: (title: String, framework: UniversalCardFramework) -> Unit = { _, _ -> },
     onGenerateFrameworkScaffold: (UniversalCardFramework) -> Unit = {},
 ) {
+    LaunchedEffect(Unit) {
+        onEnsureCatalogSynced()
+    }
     var step by remember { mutableIntStateOf(1) }
     var useUniversalFrameworks by remember { mutableStateOf(false) }
     var frameworkCategoryChip by remember { mutableStateOf(FrameworkFilterChip.ALL) }

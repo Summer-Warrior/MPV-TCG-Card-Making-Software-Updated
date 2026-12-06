@@ -107,6 +107,33 @@ data class MseHitboxRecord(
 }
 
 @JsonClass(generateAdapter = true)
+data class MseStylingFieldRecord(
+    @Json(name = "name") val name: String,
+    @Json(name = "type") val type: String = "choice",
+    @Json(name = "description") val description: String = "",
+    @Json(name = "choices") val choices: List<String> = emptyList(),
+    @Json(name = "initial") val initial: String = "",
+) {
+    fun toDomain(): MseStylingField = MseStylingField(
+        name = name,
+        type = type,
+        description = description,
+        choices = choices,
+        initial = initial,
+    )
+
+    companion object {
+        fun fromDomain(f: MseStylingField): MseStylingFieldRecord = MseStylingFieldRecord(
+            name = f.name,
+            type = f.type,
+            description = f.description,
+            choices = f.choices,
+            initial = f.initial,
+        )
+    }
+}
+
+@JsonClass(generateAdapter = true)
 data class DiscoveredGame(
     @Json(name = "game_id") val gameId: String,
     @Json(name = "folder_name") val folderName: String,
@@ -153,10 +180,16 @@ data class DiscoveredStyle(
     @Json(name = "uses_scripted_background") val usesScriptedBackground: Boolean = false,
     @Json(name = "hitboxes") val hitboxes: List<MseHitboxRecord> = emptyList(),
     @Json(name = "is_from_bridge") val isFromBridge: Boolean = false,
+    @Json(name = "styling_fields") val stylingFields: List<MseStylingFieldRecord> = emptyList(),
+    @Json(name = "pt_box_images") val ptBoxImages: Map<String, String> = emptyMap(),
+    @Json(name = "symbol_font_package") val symbolFontPackage: String? = null,
+    @Json(name = "include_files") val includeFiles: List<String> = emptyList(),
 ) {
     val displayName: String get() = shortName.ifBlank { fullName.ifBlank { stylesheetId } }
 
     val dpiLabel: String get() = "${cardWidthPx}×${cardHeightPx} • ${cardDpi} DPI"
+
+    val isLandscape: Boolean get() = cardWidthPx > cardHeightPx
 
     val engineSplit: EngineSplit
         get() = MseTemplateCatalog.engineSplitForGame(gameId, packRepo)
@@ -181,6 +214,10 @@ data class DiscoveredStyle(
         baseFrameChoices = baseFrameChoices,
         defaultFrameImage = defaultFrameImage,
         usesScriptedBackground = usesScriptedBackground,
+        stylingFields = stylingFields.map { it.toDomain() },
+        ptBoxImages = ptBoxImages,
+        symbolFontPackage = symbolFontPackage,
+        includeFiles = includeFiles,
     )
 }
 
@@ -252,6 +289,8 @@ data class FrameVariantOption(
     val swatchColorHex: Long? = null,
     val avgLuminance: Float = 0.72f,
     val localFilePath: String? = null,
+    val ptBoxImageUrl: String? = null,
+    val ptBoxLocalFilePath: String? = null,
 ) {
     val isDarkFrame: Boolean get() = avgLuminance < 0.44f
 }

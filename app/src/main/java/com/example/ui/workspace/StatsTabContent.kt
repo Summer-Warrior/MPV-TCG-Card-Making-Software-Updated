@@ -3,6 +3,7 @@ package com.example.ui.workspace
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,12 +18,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -30,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +51,14 @@ import com.example.domain.comparison.CardOrigin
 import com.example.domain.telemetry.TelemetryInteractionType
 import com.example.ui.telemetry.CardUsageReportsContent
 import com.example.ui.telemetry.CardUsageReportsUiState
+
+private enum class MseStatsDimension(val label: String) {
+    COST("Mana Cost"),
+    COLOR("Color"),
+    TYPE("Card Type"),
+    RARITY("Rarity"),
+    POWER("Power"),
+}
 
 private data class StatBucket(
     val label: String,
@@ -60,13 +73,16 @@ private data class SetStatistics(
     val averageCost: Double,
     val colorBuckets: List<StatBucket>,
     val typeBuckets: List<StatBucket>,
-    val costCurve: List<Pair<String, Int>>,
+    val rarityBuckets: List<StatBucket>,
+    val powerBuckets: List<StatBucket>,
+    val costCurve: List<StatBucket>,
 )
 
 /**
- * Authentic 5th MSE Workspace Tab (`Stats`):
- * Computes real live set statistics directly from the active `.mse-set` archive:
- * Card Count, Art Coverage, Color/Frame Distribution, Type Distribution, and Cost/Mana Curve.
+ * Authentic Desktop Magic Set Editor 2 `Statistics` Tab:
+ * Interactive Dimension Selector (`Mana Cost | Color | Card Type | Rarity | Power`)
+ * driving a crisp MSE vertical bar chart + breakdown table, alongside the
+ * Usage & Interactions telemetry sub-tab and Official Set Comparison launcher.
  */
 @Composable
 fun StatsTabContent(
@@ -86,12 +102,14 @@ fun StatsTabContent(
     val cards = archive.document.cards
     val stats = remember(cards) { computeSetStatistics(cards) }
     var subTab by remember { mutableIntStateOf(0) } // 0 = Set Stats, 1 = Usage & Interactions
+    var selectedDimension by remember { mutableStateOf(MseStatsDimension.COST) }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -120,6 +138,7 @@ fun StatsTabContent(
 
             FilledTonalButton(
                 onClick = onOpenSetComparison,
+                shape = RoundedCornerShape(4.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier.testTag("stats_compare_set_button"),
             ) {
@@ -128,6 +147,7 @@ fun StatsTabContent(
                 Text("Compare Set", style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         if (subTab == 1) {
             CardUsageReportsContent(
@@ -146,127 +166,155 @@ fun StatsTabContent(
             return
         }
 
-    LazyColumn(
-        modifier = Modifier
-            .weight(1f)
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .testTag("stats_tab_list"),
-        contentPadding = PaddingValues(vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // ---- Top Summary KPI Strip ----
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                MetricTile(
-                    label = "Cards",
-                    value = stats.totalCards.toString(),
-                    modifier = Modifier.weight(1f),
-                )
-                MetricTile(
-                    label = "With Art",
-                    value = "${stats.cardsWithArt}/${stats.totalCards}",
-                    modifier = Modifier.weight(1f),
-                )
-                MetricTile(
-                    label = "Avg Cost",
-                    value = if (stats.averageCost > 0.0) "%.1f".format(stats.averageCost) else "—",
-                    modifier = Modifier.weight(1f),
-                )
-            }
+        val activeBuckets = when (selectedDimension) {
+            MseStatsDimension.COST -> stats.costCurve
+            MseStatsDimension.COLOR -> stats.colorBuckets
+            MseStatsDimension.TYPE -> stats.typeBuckets
+            MseStatsDimension.RARITY -> stats.rarityBuckets
+            MseStatsDimension.POWER -> stats.powerBuckets
         }
 
-        // ---- Cost / Mana Curve Bar Chart ----
-        item {
-            Surface(
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .testTag("stats_tab_list"),
+            contentPadding = PaddingValues(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // ---- Top Summary KPI Strip ----
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = "Cost / Mana Curve",
-                        style = MaterialTheme.typography.titleMedium,
+                    MetricTile(
+                        label = "Cards",
+                        value = stats.totalCards.toString(),
+                        modifier = Modifier.weight(1f),
                     )
-                    val maxBucket = stats.costCurve.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(128.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Bottom,
+                    MetricTile(
+                        label = "Named",
+                        value = "${stats.namedCards}/${stats.totalCards}",
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "With Art",
+                        value = "${stats.cardsWithArt}/${stats.totalCards}",
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        label = "Avg Cost",
+                        value = if (stats.averageCost > 0.0) "%.1f".format(stats.averageCost) else "—",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // ---- Desktop MSE2 Dimension Selector Strip ----
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MseStatsDimension.entries.forEach { dim ->
+                        FilterChip(
+                            selected = selectedDimension == dim,
+                            onClick = { selectedDimension = dim },
+                            label = { Text(dim.label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("stats_dim_${dim.name.lowercase()}"),
+                        )
+                    }
+                }
+            }
+
+            // ---- Active Dimension Vertical Bar Chart ----
+            item {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        stats.costCurve.forEach { (bucketLabel, count) ->
-                            val heightFraction = (count.toFloat() / maxBucket.toFloat()).coerceIn(0f, 1f)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Bottom,
-                            ) {
-                                Text(
-                                    text = if (count > 0) count.toString() else "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Box(
+                        Text(
+                            text = "${selectedDimension.label} Chart",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val maxBucket = activeBuckets.maxOfOrNull { it.count }?.coerceAtLeast(1) ?: 1
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(132.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            activeBuckets.take(8).forEach { bucket ->
+                                val heightFraction = (bucket.count.toFloat() / maxBucket.toFloat()).coerceIn(0f, 1f)
+                                Column(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f),
-                                    contentAlignment = Alignment.BottomCenter,
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Bottom,
                                 ) {
+                                    Text(
+                                        text = if (bucket.count > 0) bucket.count.toString() else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Spacer(Modifier.height(3.dp))
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxWidth(0.76f)
-                                            .fillMaxHeight(if (count == 0) 0.04f else heightFraction.coerceAtLeast(0.10f))
-                                            .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
-                                            .background(
-                                                if (count > 0) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.outlineVariant
-                                            ),
+                                            .fillMaxWidth()
+                                            .weight(1f),
+                                        contentAlignment = Alignment.BottomCenter,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.76f)
+                                                .fillMaxHeight(
+                                                    if (bucket.count == 0) 0.04f else heightFraction.coerceAtLeast(0.10f)
+                                                )
+                                                .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                                .background(
+                                                    if (bucket.count > 0) bucket.color
+                                                    else MaterialTheme.colorScheme.outlineVariant
+                                                ),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(5.dp))
+                                    Text(
+                                        text = bucket.label.take(7),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = bucketLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                )
                             }
                         }
                     }
                 }
             }
-        }
 
-        // ---- Color / Frame Distribution ----
-        item {
-            DistributionCard(
-                title = "Color / Frame Distribution",
-                buckets = stats.colorBuckets,
-                total = stats.totalCards,
-            )
+            // ---- Active Dimension Detailed Breakdown Table ----
+            item {
+                DistributionCard(
+                    title = "${selectedDimension.label} Breakdown",
+                    buckets = activeBuckets,
+                    total = stats.totalCards,
+                )
+            }
         }
-
-        // ---- Card Type Distribution ----
-        item {
-            DistributionCard(
-                title = "Card Type Distribution",
-                buckets = stats.typeBuckets,
-                total = stats.totalCards,
-            )
-        }
-    }
     }
 }
 
@@ -285,13 +333,14 @@ private fun MetricTile(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 12.dp),
+                .padding(horizontal = 6.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -319,15 +368,19 @@ private fun DistributionCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            Text(text = title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
 
             val denominator = total.coerceAtLeast(1)
             buckets.forEach { bucket ->
                 val ratio = (bucket.count.toFloat() / denominator.toFloat()).coerceIn(0f, 1f)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -335,7 +388,7 @@ private fun DistributionCard(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
                             Box(
                                 modifier = Modifier
@@ -358,8 +411,8 @@ private fun DistributionCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(999.dp))
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                     ) {
                         if (ratio > 0f) {
@@ -367,7 +420,7 @@ private fun DistributionCard(
                                 modifier = Modifier
                                     .fillMaxWidth(ratio.coerceAtLeast(0.03f))
                                     .fillMaxHeight()
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .clip(RoundedCornerShape(3.dp))
                                     .background(bucket.color),
                             )
                         }
@@ -391,11 +444,20 @@ private fun computeSetStatistics(cards: List<MseCardView>): SetStatistics {
         "Red" to 0,
         "Green" to 0,
         "Multicolor" to 0,
-        "Colorless / Other" to 0,
+        "Colorless" to 0,
+    )
+
+    val rarityCounts = linkedMapOf(
+        "Common" to 0,
+        "Uncommon" to 0,
+        "Rare" to 0,
+        "Mythic" to 0,
+        "Land / Special" to 0,
     )
 
     val typeCounts = linkedMapOf<String, Int>()
     val curve = IntArray(7) // 0, 1, 2, 3, 4, 5, 6+
+    val powerCurve = IntArray(7) // 0, 1, 2, 3, 4, 5, 6+
 
     for (card in cards) {
         if (card.image != null) withArt++
@@ -409,14 +471,20 @@ private fun computeSetStatistics(cards: List<MseCardView>): SetStatistics {
             curve[parsedCmc.coerceIn(0, 6)]++
         }
 
-        // Color classification (explicit `card color` first, else inferred from casting cost)
         val explicitColor = card.field("card color").lowercase()
         val colorBucket = classifyColor(explicitColor, costStr)
         colorCounts[colorBucket] = (colorCounts[colorBucket] ?: 0) + 1
 
-        // Supertype / card type classification
         val typeBucket = classifyType(card.superType)
         typeCounts[typeBucket] = (typeCounts[typeBucket] ?: 0) + 1
+
+        val rarBucket = classifyRarity(card.rarity)
+        rarityCounts[rarBucket] = (rarityCounts[rarBucket] ?: 0) + 1
+
+        val powerInt = card.power.trim().toIntOrNull()
+        if (powerInt != null) {
+            powerCurve[powerInt.coerceIn(0, 6)]++
+        }
     }
 
     val colorPalette = mapOf(
@@ -426,11 +494,23 @@ private fun computeSetStatistics(cards: List<MseCardView>): SetStatistics {
         "Red" to Color(0xFFD45B49),
         "Green" to Color(0xFF479B65),
         "Multicolor" to Color(0xFFD4A84B),
-        "Colorless / Other" to Color(0xFF8C97A8),
+        "Colorless" to Color(0xFF8C97A8),
+    )
+
+    val rarityPalette = mapOf(
+        "Common" to Color(0xFF9AA3B0),
+        "Uncommon" to Color(0xFF7CA4C4),
+        "Rare" to Color(0xFFD4A84B),
+        "Mythic" to Color(0xFFD9643A),
+        "Land / Special" to Color(0xFF7B6994),
     )
 
     val colorBuckets = colorCounts.entries.map { (k, v) ->
         StatBucket(label = k, count = v, color = colorPalette[k] ?: Color(0xFF8C97A8))
+    }
+
+    val rarityBuckets = rarityCounts.entries.map { (k, v) ->
+        StatBucket(label = k, count = v, color = rarityPalette[k] ?: Color(0xFF8C97A8))
     }
 
     val typePalette = listOf(
@@ -450,15 +530,13 @@ private fun computeSetStatistics(cards: List<MseCardView>): SetStatistics {
             listOf(StatBucket(label = "Untyped", count = cards.size, color = typePalette[0]))
         }
 
-    val curveList = listOf(
-        "0" to curve[0],
-        "1" to curve[1],
-        "2" to curve[2],
-        "3" to curve[3],
-        "4" to curve[4],
-        "5" to curve[5],
-        "6+" to curve[6],
-    )
+    val costLabels = listOf("0", "1", "2", "3", "4", "5", "6+")
+    val costBuckets = costLabels.mapIndexed { idx, lbl ->
+        StatBucket(label = lbl, count = curve[idx], color = Color(0xFFD4A84B))
+    }
+    val powerBuckets = costLabels.mapIndexed { idx, lbl ->
+        StatBucket(label = lbl, count = powerCurve[idx], color = Color(0xFFD45B49))
+    }
 
     return SetStatistics(
         totalCards = cards.size,
@@ -467,7 +545,9 @@ private fun computeSetStatistics(cards: List<MseCardView>): SetStatistics {
         averageCost = if (costCount > 0) costSum.toDouble() / costCount.toDouble() else 0.0,
         colorBuckets = colorBuckets,
         typeBuckets = typeBuckets,
-        costCurve = curveList,
+        rarityBuckets = rarityBuckets,
+        powerBuckets = powerBuckets,
+        costCurve = costBuckets,
     )
 }
 
@@ -518,7 +598,17 @@ private fun classifyColor(explicitColor: String, castingCost: String): String {
     return when {
         active.size >= 2 -> "Multicolor"
         active.size == 1 -> active.first()
-        else -> "Colorless / Other"
+        else -> "Colorless"
+    }
+}
+
+private fun classifyRarity(raw: String): String {
+    return when (raw.trim().lowercase()) {
+        "mythic rare", "mythic", "m" -> "Mythic"
+        "rare", "r" -> "Rare"
+        "uncommon", "u" -> "Uncommon"
+        "basic land", "land", "special", "l", "s" -> "Land / Special"
+        else -> "Common"
     }
 }
 
