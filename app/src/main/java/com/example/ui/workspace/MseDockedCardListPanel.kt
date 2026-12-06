@@ -6,9 +6,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,12 +78,14 @@ fun MseDockedCardListPanel(
     onDeleteCard: (Int) -> Unit,
     onUpdateCardNotes: ((String) -> Unit)? = null,
     showCardNotesPane: Boolean = false,
+    enableCompactNotesTab: Boolean = false,
     onExpandFullSheet: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var sortColumn by remember { mutableStateOf(MseTableSortColumn.INDEX) }
     var sortAscending by remember { mutableStateOf(true) }
+    var compactShowingNotes by remember { mutableStateOf(false) }
 
     val activeCard = cards.getOrNull(activeCardIndex)
 
@@ -125,6 +130,86 @@ fun MseDockedCardListPanel(
         modifier = modifier.testTag("mse_docked_card_list_panel"),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            // Compact Phone 2-Tab Mini Header (`Card List (N) | Card Notes`)
+            if (enableCompactNotesTab && !showCardNotesPane && onUpdateCardNotes != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(3.dp),
+                        color = if (!compactShowingNotes) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .clickable { compactShowingNotes = false }
+                            .testTag("compact_drawer_tab_list"),
+                    ) {
+                        Text(
+                            text = "Card List (${cards.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (!compactShowingNotes) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(3.dp),
+                        color = if (compactShowingNotes) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .clickable { compactShowingNotes = true }
+                            .testTag("compact_drawer_tab_notes"),
+                    ) {
+                        Text(
+                            text = "Card Notes",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (compactShowingNotes) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+
+            if (enableCompactNotesTab && !showCardNotesPane && compactShowingNotes && onUpdateCardNotes != null) {
+                val notesText = activeCard?.notes.orEmpty()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    if (notesText.isEmpty()) {
+                        Text(
+                            text = "Design notes, rulings, balance comments for '${activeCard?.name?.ifBlank { "this card" } ?: "this card"}'…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        )
+                    }
+                    BasicTextField(
+                        value = notesText,
+                        onValueChange = { updated -> onUpdateCardNotes(updated) },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            lineHeight = 16.sp,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("compact_card_notes_input"),
+                    )
+                }
+                return@Column
+            }
+
             // Compact MSE Card Table Toolbar: Search + New + Optional Fullscreen expand
             Row(
                 modifier = Modifier
@@ -232,8 +317,9 @@ fun MseDockedCardListPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SortableHeaderCell(
@@ -244,8 +330,10 @@ fun MseDockedCardListPanel(
                     onClick = { onTapHeader(MseTableSortColumn.NAME) },
                     modifier = Modifier
                         .weight(1.3f)
+                        .padding(end = 4.dp)
                         .testTag("mse_sort_name"),
                 )
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SortableHeaderCell(
                     label = "Cost",
                     active = sortColumn == MseTableSortColumn.COST,
@@ -254,8 +342,10 @@ fun MseDockedCardListPanel(
                     onClick = { onTapHeader(MseTableSortColumn.COST) },
                     modifier = Modifier
                         .weight(0.52f)
+                        .padding(horizontal = 3.dp)
                         .testTag("mse_sort_cost"),
                 )
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SortableHeaderCell(
                     label = "Type",
                     active = sortColumn == MseTableSortColumn.TYPE,
@@ -264,8 +354,10 @@ fun MseDockedCardListPanel(
                     onClick = { onTapHeader(MseTableSortColumn.TYPE) },
                     modifier = Modifier
                         .weight(1.0f)
+                        .padding(horizontal = 4.dp)
                         .testTag("mse_sort_type"),
                 )
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SortableHeaderCell(
                     label = "Rar",
                     active = sortColumn == MseTableSortColumn.RARITY,
@@ -276,6 +368,7 @@ fun MseDockedCardListPanel(
                         .width(30.dp)
                         .testTag("mse_sort_rarity"),
                 )
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SortableHeaderCell(
                     label = "P/T",
                     active = sortColumn == MseTableSortColumn.PT,
@@ -284,6 +377,7 @@ fun MseDockedCardListPanel(
                     onClick = { onTapHeader(MseTableSortColumn.PT) },
                     modifier = Modifier
                         .width(34.dp)
+                        .padding(horizontal = 3.dp)
                         .testTag("mse_sort_pt"),
                 )
                 Spacer(Modifier.width(52.dp))
@@ -310,9 +404,10 @@ fun MseDockedCardListPanel(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
                             .background(rowBg)
                             .clickable { onSelectCard(idx) }
-                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                             .testTag("mse_docked_card_row_$idx"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -327,7 +422,13 @@ fun MseDockedCardListPanel(
                             },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1.3f),
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .padding(end = 4.dp),
+                        )
+                        VerticalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+                            modifier = Modifier.fillMaxHeight(),
                         )
                         Text(
                             text = card.castingCost.ifBlank { "—" },
@@ -340,7 +441,13 @@ fun MseDockedCardListPanel(
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(0.52f),
+                            modifier = Modifier
+                                .weight(0.52f)
+                                .padding(horizontal = 3.dp),
+                        )
+                        VerticalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+                            modifier = Modifier.fillMaxHeight(),
                         )
                         Text(
                             text = card.fullTypeLine.ifBlank { "—" },
@@ -352,6 +459,10 @@ fun MseDockedCardListPanel(
                                 .weight(1.0f)
                                 .padding(horizontal = 4.dp),
                         )
+                        VerticalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+                            modifier = Modifier.fillMaxHeight(),
+                        )
                         Text(
                             text = rarityShortBadge(card.rarity),
                             style = MaterialTheme.typography.labelSmall,
@@ -361,13 +472,19 @@ fun MseDockedCardListPanel(
                             maxLines = 1,
                             modifier = Modifier.width(30.dp),
                         )
+                        VerticalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+                            modifier = Modifier.fillMaxHeight(),
+                        )
                         Text(
                             text = card.ptSummary.ifBlank { "—" },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                             textAlign = TextAlign.End,
                             maxLines = 1,
-                            modifier = Modifier.width(34.dp),
+                            modifier = Modifier
+                                .width(34.dp)
+                                .padding(horizontal = 3.dp),
                         )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(2.dp),

@@ -109,6 +109,7 @@ fun TcgStudioApp(
     val bridgeHealth by viewModel.bridgeHealth.collectAsStateWithLifecycle()
     val renderState by viewModel.renderState.collectAsStateWithLifecycle()
     val offlineFrame by viewModel.offlineFrame.collectAsStateWithLifecycle()
+    val cachedSymbols by viewModel.cachedSymbols.collectAsStateWithLifecycle()
     val bridgeTemplates by viewModel.bridgeTemplates.collectAsStateWithLifecycle()
     val discoveredGames by viewModel.discoveredGames.collectAsStateWithLifecycle()
     val discoveredStyles by viewModel.discoveredStyles.collectAsStateWithLifecycle()
@@ -425,6 +426,7 @@ fun TcgStudioApp(
                             bridgeHealth = bridgeHealth,
                             renderState = renderState,
                             offlineFrame = offlineFrame,
+                            cachedSymbols = cachedSymbols,
                             discoveredGames = discoveredGames,
                             discoveredStyles = discoveredStyles,
                             catalogSyncState = catalogSyncState,
@@ -451,6 +453,8 @@ fun TcgStudioApp(
                                 }
                             },
                             onExportSetUri = viewModel::exportMseSetUri,
+                            onExportCardPngUri = viewModel::exportActiveCardPngToUri,
+                            onImportSetSymbolUri = viewModel::importSetSymbolUri,
                             onLoadStyleUri = viewModel::loadMseStyleUri,
                             onOpenBridgeSheet = { showBridgeSheet = true },
                             onOpenUpstreamSplits = { navController.navigate(StudioRoutes.UPSTREAM) },

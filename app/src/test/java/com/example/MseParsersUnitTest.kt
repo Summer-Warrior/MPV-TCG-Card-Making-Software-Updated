@@ -664,6 +664,219 @@ class MseParsersUnitTest {
         )
         assertTrue("Casting cost should produce colored mana spans", costFormatted.spanStyles.size == 3)
     }
+
+    @Test
+    fun templatePrefixSuffixRarityHitboxCardColorZIndexAndInlineScriptImageParsing() {
+        val styleText = """
+            mse version: 2.0.0
+            game: magic
+            short name: Future Sight Custom
+            full name: Magic Future Sight Custom
+            card width: 375
+            card height: 523
+            card dpi: 150
+            init script:
+            	template_prefix := [card: "/magic-future-common.mse-include/cards/", pt: "/magic-future-common.mse-include/pts/"]
+            	template_suffix := [card: "card.png", pt: "pt.png"]
+            card style:
+            	card color:
+            		left: 0
+            		top: 0
+            		width: 375
+            		height: 523
+            		z index: 2
+            		default:
+            			script: if true then "wcard_future.png" else "ucard_future.png"
+            	image:
+            		left: 26
+            		top: 52
+            		width: 320
+            		height: 245
+            		z index: 1
+            	rarity:
+            		left: 318
+            		top: 298
+            		width: 26
+            		height: 24
+            		z index: 4
+            	name:
+            		left: 32
+            		top: 26
+            		width: 290
+            		height: 28
+            		z index: 3
+            	rule text:
+            		left: 28
+            		top: 332
+            		width: 318
+            		height: 150
+            		z index: 3
+        """.trimIndent()
+
+        val spec = MseStyleParser.parseStyleText(styleText, "magic-future.mse-style")
+        assertEquals("/magic-future-common.mse-include/cards/", spec.cardTemplatePrefix)
+        assertEquals("card.png", spec.cardTemplateSuffix)
+        assertEquals("/magic-future-common.mse-include/pts/", spec.ptTemplatePrefix)
+        assertEquals("pt.png", spec.ptTemplateSuffix)
+        assertEquals(2, spec.cardColorZIndex)
+        assertTrue("Art hitbox zIndex (1) <= cardColorZIndex (2) signals art-behind-frame", (spec.artHitbox?.zIndex ?: 99) <= spec.cardColorZIndex)
+        assertEquals("wcard_future.png", spec.defaultFrameImage)
+        val rarityBox = spec.rarityHitbox
+        assertTrue("rarityHitbox must be parsed", rarityBox != null)
+        assertEquals(318f, rarityBox!!.left, 0.01f)
+        assertEquals(298f, rarityBox.top, 0.01f)
+        assertEquals(26f, rarityBox.width, 0.01f)
+    }
+
+    @Test
+    fun refinedBlacklistAllowsBorderlessMythicSquareAndTransparentFramesWhileBlockingOverlays() {
+        val allowedRealFrames = listOf(
+            "borderless_wcard.png",
+            "wcard_borderless.png",
+            "mythic_frame_wcard.png",
+            "square_card.png",
+            "transparent_frame.png",
+            "wcard_old.jpg",
+            "bcard.png",
+        )
+        for (name in allowedRealFrames) {
+            assertTrue(
+                "Expected real frame '$name' to NOT be blacklisted",
+                !MseStyleParser.isBlacklistedNonCardAsset(name),
+            )
+        }
+
+        val blockedOverlays = listOf(
+            "black_border.png",
+            "border.png",
+            "rare.png",
+            "common.png",
+            "uncommon.png",
+            "mythic.png",
+            "pt_box.png",
+            "20slice.png",
+            "holo_stamp.png",
+        )
+        for (name in blockedOverlays) {
+            assertTrue(
+                "Expected non-card overlay '$name' to be blacklisted",
+                MseStyleParser.isBlacklistedNonCardAsset(name),
+            )
+        }
+    }
+
+    @Test
+    fun stylingValuesLookupIsCaseInsensitiveAndSetInfoPersistsAutoNumbersAndSymbol() {
+        val rawSet = """
+            mse version: 2.0.0
+            game: magic
+            stylesheet: m15-altered
+            set info:
+            	title: Case Test
+            	automatic card numbers: no
+            	symbol: symbol1.png
+            styling:
+            	magic-m15-altered:
+            		Text Box Mana Symbols: magic-mana-small.mse-symbol-font
+            		Chop Top: 4
+            card:
+            	name: Test Card
+        """.trimIndent()
+
+        val parsed = MseSetParser.parseSetText(rawSet)
+        val values = parsed.stylingValuesFor("magic-m15-altered")
+        assertEquals("magic-mana-small.mse-symbol-font", values["text box mana symbols"])
+        assertEquals("4", values["chop top"])
+        assertEquals(false, parsed.setInfo.automaticCardNumbers)
+        assertEquals("symbol1.png", parsed.setInfo.symbolFile)
+
+        val updated = parsed.withSetInfoUpdated(
+            parsed.setInfo.copy(automaticCardNumbers = true, symbolFile = "symbol1.png")
+        )
+        val roundTripped = MseSetParser.parseSetText(MseSetParser.serializeSetText(updated))
+        assertEquals(true, roundTripped.setInfo.automaticCardNumbers)
+        assertEquals("symbol1.png", roundTripped.setInfo.symbolFile)
+    }
+
+    @Test
+    fun fallbackCacheKeyIsolationPreventsPoisoningPerStyleCache() {
+        val ownStyleKey = com.example.data.mse.MseTemplateCatalogRepository.resolveStyleCacheKey(
+            gameId = "magic",
+            stylesheetId = "old",
+            folderName = "magic-old.mse-style",
+        )
+        val ownKeyResolved = com.example.data.mse.MseTemplateCatalogRepository.cacheKeyForResolvedBatch(
+            styleCacheKey = ownStyleKey,
+            isFallback = false,
+        )
+        val fallbackKeyResolved = com.example.data.mse.MseTemplateCatalogRepository.cacheKeyForResolvedBatch(
+            styleCacheKey = ownStyleKey,
+            isFallback = true,
+        )
+
+        assertEquals(ownStyleKey, ownKeyResolved)
+        assertEquals(
+            com.example.data.mse.MseTemplateCatalogRepository.MAGIC_M15_CACHE_KEY,
+            fallbackKeyResolved,
+        )
+        assertTrue(
+            "Fallback M15 frames must never be written into another style's cache key",
+            fallbackKeyResolved != ownStyleKey,
+        )
+    }
+
+    @Test
+    fun applyMseFormatToTextFieldValueWrapsSelectionAndInsertsAtCursor() {
+        val selectedFlying = androidx.compose.ui.text.input.TextFieldValue(
+            text = "Flying, vigilance",
+            selection = androidx.compose.ui.text.TextRange(0, 6),
+        )
+        val boldWrapped = com.example.ui.workspace.applyMseFormatToTextFieldValue(
+            selectedFlying,
+            com.example.ui.workspace.MseFormatAction.Bold,
+        )
+        assertEquals("<b>Flying</b>, vigilance", boldWrapped.text)
+
+        val italicWrapped = com.example.ui.workspace.applyMseFormatToTextFieldValue(
+            selectedFlying,
+            com.example.ui.workspace.MseFormatAction.Italic,
+        )
+        assertEquals("<i>Flying</i>, vigilance", italicWrapped.text)
+
+        val symSelected = androidx.compose.ui.text.input.TextFieldValue(
+            text = "Pay 2W: Draw",
+            selection = androidx.compose.ui.text.TextRange(4, 6),
+        )
+        val symWrapped = com.example.ui.workspace.applyMseFormatToTextFieldValue(
+            symSelected,
+            com.example.ui.workspace.MseFormatAction.SymbolTag,
+        )
+        assertEquals("Pay <sym>2W</sym>: Draw", symWrapped.text)
+
+        val collapsed = androidx.compose.ui.text.input.TextFieldValue(
+            text = "Deals ",
+            selection = androidx.compose.ui.text.TextRange(6, 6),
+        )
+        val boldEmpty = com.example.ui.workspace.applyMseFormatToTextFieldValue(
+            collapsed,
+            com.example.ui.workspace.MseFormatAction.Bold,
+        )
+        assertEquals("Deals <b></b>", boldEmpty.text)
+        assertEquals(9, boldEmpty.selection.start)
+        assertEquals(9, boldEmpty.selection.end)
+
+        val insertedTilde = com.example.ui.workspace.applyMseFormatToTextFieldValue(
+            collapsed,
+            com.example.ui.workspace.MseFormatAction.CardNameToken,
+        )
+        assertEquals("Deals ~", insertedTilde.text)
+
+        val insertedMana = com.example.ui.workspace.applyMseFormatToTextFieldValue(
+            collapsed,
+            com.example.ui.workspace.MseFormatAction.InsertMana("{W}"),
+        )
+        assertEquals("Deals {W}", insertedMana.text)
+    }
 }
 
 

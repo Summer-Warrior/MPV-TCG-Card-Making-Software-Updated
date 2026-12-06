@@ -860,6 +860,90 @@ class MseWorkspaceRepository(
         updated
     }
 
+    /**
+     * Imports a user-selected PNG/image URI as a compact (max 128×128) set symbol PNG,
+     * embeds it as `symbol1.png` in the `.mse-set` ZIP archive, and updates `set info -> symbol`.
+     */
+    suspend fun importSetSymbolFromUri(uri: Uri): Result<MseSetArchive> = withContext(Dispatchers.IO) {
+        runCatching {
+            val current = _archive.value ?: throw IllegalStateException("No active set open.")
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Unable to read selected symbol image.")
+            val decoded = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                ?: throw IllegalStateException("Selected file is not a valid image.")
+            val maxDim = 128
+            val scaled = if (decoded.width > maxDim || decoded.height > maxDim) {
+                val ratio = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height)
+                val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                android.graphics.Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                    decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+            val pngBytes = java.io.ByteArrayOutputStream().use { baos ->
+                scaled.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, baos)
+                scaled.recycle()
+                baos.toByteArray()
+            }
+            pushUndoSnapshot()
+            val entryName = "symbol1.png"
+            val updatedBlobs = current.embeddedBlobs.toMutableMap().apply {
+                put(entryName, pngBytes)
+            }
+            val updatedInfo = current.document.setInfo.copy(symbolFile = entryName)
+            val updated = current.copy(
+                document = current.document.withSetInfoUpdated(updatedInfo),
+                embeddedBlobs = updatedBlobs,
+            )
+            _archive.value = updated
+            _hasUnsavedChanges.value = true
+            updated
+        }
+    }
+
+    /**
+     * Writes an already-rendered bridge Bitmap OR offline-composited real card frame PNG to a SAF Uri.
+     */
+    suspend fun exportCardPngToUri(
+        uri: Uri,
+        bridgeBitmap: android.graphics.Bitmap?,
+        cardIndex: Int,
+        variant: FrameVariantOption?,
+        cachedSymbols: Map<String, File>,
+        localFontFile: File?,
+    ): Result<Pair<Int, Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val current = _archive.value ?: throw IllegalStateException("No active set open.")
+            val card = current.document.cards.getOrNull(cardIndex)
+                ?: throw IllegalStateException("No active card selected.")
+            val out = context.contentResolver.openOutputStream(uri, "wt")
+                ?: throw IllegalStateException("Unable to open output stream for PNG export.")
+            out.use { stream ->
+                if (bridgeBitmap != null) {
+                    val ok = bridgeBitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, stream)
+                    if (!ok) throw IllegalStateException("Could not encode bridge render bitmap as PNG.")
+                    bridgeBitmap.width to bridgeBitmap.height
+                } else {
+                    val setSymbolBytes = current.document.setInfo.symbolFile?.let { key ->
+                        current.embeddedBlobs[key]
+                    }
+                    OfflineCardPngExporter.exportToOutputStream(
+                        card = card,
+                        styleSpec = _styleSpec.value,
+                        variant = variant,
+                        embeddedArtBytes = current.getArtBytes(cardIndex),
+                        setSymbolBytes = setSymbolBytes,
+                        cachedSymbols = cachedSymbols,
+                        localFontFile = localFontFile,
+                        outputStream = stream,
+                    ).getOrThrow()
+                }
+            }
+        }
+    }
+
     suspend fun applyFontOverride(fontFamily: String): MseSetArchive? = withContext(Dispatchers.IO) {
         val current = _archive.value ?: return@withContext null
         pushUndoSnapshot()

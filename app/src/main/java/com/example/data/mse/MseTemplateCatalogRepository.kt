@@ -60,6 +60,9 @@ class MseTemplateCatalogRepository(
     private val cachedFramesDir: File
         get() = File(context.filesDir, "cached_frames").apply { mkdirs() }
 
+    private val cachedSymbolsDir: File
+        get() = File(context.filesDir, "cached_symbols").apply { mkdirs() }
+
     private val cacheAdapter = moshi.adapter(CatalogDiskCache::class.java)
     private val contentListAdapter = moshi.adapter<List<GitHubContentItemDto>>(
         Types.newParameterizedType(List::class.java, GitHubContentItemDto::class.java)
@@ -137,7 +140,8 @@ class MseTemplateCatalogRepository(
                 }
 
                 // Determine which packs actually need a check
-                val packsToCheck = if (forceRefresh || diskCache.games.isEmpty() || diskCache.styles.isEmpty()) {
+                val isStarterOnly = workingLastSyncedEpoch(diskCache) == 0L
+                val packsToCheck = if (forceRefresh || isStarterOnly || diskCache.games.isEmpty() || diskCache.styles.isEmpty()) {
                     enabledPacks
                 } else {
                     val existingRepos = diskCache.styles.map { it.packRepo }.toSet() +
@@ -200,45 +204,24 @@ class MseTemplateCatalogRepository(
                             val totalRawFiles = (gameDirs.size + styleDirs.size).coerceAtLeast(1)
                             val completedCounter = AtomicInteger(0)
 
-                            val (parsedGames, parsedStyles) = coroutineScope {
-                                val gameDeferreds = gameDirs.map { item ->
+                            // Phase 1: Fetch & publish all games immediately so game picker populates right away
+                            val parsedGames = coroutineScope {
+                                gameDirs.map { item ->
                                     async {
                                         rawFetchSemaphore.withPermit {
                                             val parsed = fetchAndParseGame(pack, item.name)
                                             val done = completedCounter.incrementAndGet()
-                                            if (done % 6 == 0 || done == totalRawFiles) {
+                                            if (done % 4 == 0 || done == gameDirs.size) {
                                                 _syncState.value = _syncState.value.copy(
-                                                    progressFraction = (baseProgress + packSpan * (0.15f + 0.75f * (done.toFloat() / totalRawFiles)))
+                                                    progressFraction = (baseProgress + packSpan * (0.12f + 0.18f * (done.toFloat() / totalRawFiles)))
                                                         .coerceIn(0.05f, 0.96f),
-                                                    statusMessage = "Indexing ${pack.label} ($done/$totalRawFiles)…",
+                                                    statusMessage = "Indexing ${pack.label} games ($done/${gameDirs.size})…",
                                                 )
                                             }
                                             parsed
                                         }
                                     }
-                                }
-
-                                val styleDeferreds = styleDirs.map { item ->
-                                    async {
-                                        rawFetchSemaphore.withPermit {
-                                            val parsed = fetchAndParseStyle(pack, item.name)
-                                            val done = completedCounter.incrementAndGet()
-                                            if (done % 8 == 0 || done == totalRawFiles) {
-                                                _syncState.value = _syncState.value.copy(
-                                                    progressFraction = (baseProgress + packSpan * (0.15f + 0.75f * (done.toFloat() / totalRawFiles)))
-                                                        .coerceIn(0.05f, 0.96f),
-                                                    statusMessage = "Indexing ${pack.label} ($done/$totalRawFiles)…",
-                                                )
-                                            }
-                                            parsed
-                                        }
-                                    }
-                                }
-
-                                Pair(
-                                    gameDeferreds.awaitAll().filterNotNull(),
-                                    styleDeferreds.awaitAll().filterNotNull(),
-                                )
+                                }.awaitAll().filterNotNull()
                             }
 
                             val newIncludes = includeDirs.map {
@@ -248,18 +231,46 @@ class MseTemplateCatalogRepository(
                                     packBranch = pack.branch,
                                 )
                             }
+                            workingCache = workingCache.copy(
+                                games = workingCache.games.filterNot { it.packRepo == pack.repo } + parsedGames,
+                                includes = workingCache.includes.filterNot { it.packRepo == pack.repo } + newIncludes,
+                            )
+                            diskCache = workingCache
+                            publishMergedFlows()
 
-                            val mergedGames = workingCache.games.filterNot { it.packRepo == pack.repo } + parsedGames
-                            val mergedStyles = workingCache.styles.filterNot { it.packRepo == pack.repo } + parsedStyles
-                            val mergedIncludes = workingCache.includes.filterNot { it.packRepo == pack.repo } + newIncludes
+                            // Phase 2: Fetch & publish styles progressively in chunks of 25
+                            val accumulatedStyles = mutableListOf<DiscoveredStyle>()
+                            val styleChunks = styleDirs.chunked(25)
+                            for (chunk in styleChunks) {
+                                val chunkParsed = coroutineScope {
+                                    chunk.map { item ->
+                                        async {
+                                            rawFetchSemaphore.withPermit {
+                                                val parsed = fetchAndParseStyle(pack, item.name)
+                                                val done = completedCounter.incrementAndGet()
+                                                if (done % 8 == 0 || done == totalRawFiles) {
+                                                    _syncState.value = _syncState.value.copy(
+                                                        progressFraction = (baseProgress + packSpan * (0.15f + 0.75f * (done.toFloat() / totalRawFiles)))
+                                                            .coerceIn(0.05f, 0.96f),
+                                                        statusMessage = "Indexing ${pack.label} ($done/$totalRawFiles)…",
+                                                    )
+                                                }
+                                                parsed
+                                            }
+                                        }
+                                    }.awaitAll().filterNotNull()
+                                }
+                                accumulatedStyles.addAll(chunkParsed)
+                                val progressiveStyles = workingCache.styles.filterNot { it.packRepo == pack.repo } + accumulatedStyles
+                                workingCache = workingCache.copy(styles = progressiveStyles)
+                                diskCache = workingCache
+                                publishMergedFlows()
+                            }
+
                             val mergedEtags = workingCache.repoEtags.toMutableMap().apply {
                                 dirFetch.etag?.let { put(dataEtagKey, it) }
                             }
-
                             workingCache = workingCache.copy(
-                                games = mergedGames,
-                                styles = mergedStyles,
-                                includes = mergedIncludes,
                                 repoEtags = mergedEtags,
                                 lastSyncedEpochMs = System.currentTimeMillis(),
                             )
@@ -545,29 +556,31 @@ class MseTemplateCatalogRepository(
                 return@withContext emptyList()
             }
 
-            val isMagic = style.gameId.equals("magic", ignoreCase = true)
+            val hydratedStyle = hydrateStyleIncludesIfNeeded(style)
+            val isMagic = hydratedStyle.gameId.equals("magic", ignoreCase = true)
             val styleCacheKey = resolveStyleCacheKey(
-                gameId = style.gameId,
-                stylesheetId = style.stylesheetId,
-                folderName = style.folderName,
+                gameId = hydratedStyle.gameId,
+                stylesheetId = hydratedStyle.stylesheetId,
+                folderName = hydratedStyle.folderName,
             )
             val candidates = linkedMapOf<String, FrameVariantOption>()
             val discoveredPtUrls = linkedMapOf<String, String>()
 
             // Capture explicit ptBoxImages parsed from the style file
-            if (style.packRepo.isNotBlank() && !style.isFromBridge) {
-                style.ptBoxImages.forEach { (ptKey, imgFile) ->
+            if (hydratedStyle.packRepo.isNotBlank() && !hydratedStyle.isFromBridge) {
+                hydratedStyle.ptBoxImages.forEach { (ptKey, imgFile) ->
                     val normKey = normalizeVariantKey(ptKey, isMagic)
-                    discoveredPtUrls[normKey] = resolveAssetUrlForStyle(style, imgFile)
+                    discoveredPtUrls[normKey] = resolveAssetUrlForStyle(hydratedStyle, imgFile)
                 }
+                addTemplatePrefixSuffixPtUrls(discoveredPtUrls, hydratedStyle)
             }
 
-            // 1. Direct choice images & default image parsed from `.mse-style/style`
-            if (style.packRepo.isNotBlank() && !style.isFromBridge) {
-                style.baseFrameChoices.forEach { (choiceKey, imgFile) ->
+            // 1. Direct choice images, default image, & template_prefix/template_suffix parsed from `.mse-style/style`
+            if (hydratedStyle.packRepo.isNotBlank() && !hydratedStyle.isFromBridge) {
+                hydratedStyle.baseFrameChoices.forEach { (choiceKey, imgFile) ->
                     if (!MseStyleParser.isBlacklistedNonCardAsset(imgFile)) {
                         val cleanKey = normalizeVariantKey(choiceKey, isMagic)
-                        val url = resolveAssetUrlForStyle(style, imgFile)
+                        val url = resolveAssetUrlForStyle(hydratedStyle, imgFile)
                         if (!candidates.containsKey(cleanKey)) {
                             candidates[cleanKey] = FrameVariantOption(
                                 key = cleanKey,
@@ -579,9 +592,14 @@ class MseTemplateCatalogRepository(
                     }
                 }
 
-                style.defaultFrameImage?.let { defaultImg ->
+                // Direct unmetered CDN resolution using MSE `template_prefix` + color code + `template_suffix`
+                if (candidates.isEmpty() && isMagic && (!hydratedStyle.cardTemplatePrefix.isNullOrEmpty() || !hydratedStyle.cardTemplateSuffix.isNullOrEmpty())) {
+                    addTemplatePrefixSuffixFrames(candidates, hydratedStyle)
+                }
+
+                hydratedStyle.defaultFrameImage?.let { defaultImg ->
                     if (candidates.isEmpty() && !MseStyleParser.isBlacklistedNonCardAsset(defaultImg)) {
-                        val url = resolveAssetUrlForStyle(style, defaultImg)
+                        val url = resolveAssetUrlForStyle(hydratedStyle, defaultImg)
                         candidates["default"] = FrameVariantOption(
                             key = "default",
                             label = "Default",
@@ -593,7 +611,7 @@ class MseTemplateCatalogRepository(
             }
 
             // 2. Own Style Folder & Subfolder Discovery FIRST (before any M15 fallback!)
-            if (candidates.isEmpty() && style.packRepo.isNotBlank() && !style.isFromBridge && style.folderName.isNotBlank()) {
+            if (candidates.isEmpty() && hydratedStyle.packRepo.isNotBlank() && !hydratedStyle.isFromBridge && hydratedStyle.folderName.isNotBlank()) {
                 val styleListing = fetchOrLoadFolderListing(
                     repo = style.packRepo,
                     branch = style.packBranch,
@@ -709,16 +727,34 @@ class MseTemplateCatalogRepository(
             // Validate candidates discovered from the style's own definition & folder
             var validated = validateCandidateBatch(
                 candidates = candidates,
-                gameId = style.gameId,
+                gameId = hydratedStyle.gameId,
                 styleCacheKey = styleCacheKey,
                 expectLandscape = expectLandscape,
             )
 
+            // If direct .jpg probe failed for a Magic style, also probe .png directly in THIS style's own folder
+            if (validated.isEmpty() && isMagic && hydratedStyle.packRepo.isNotBlank() && !hydratedStyle.isFromBridge && hydratedStyle.folderName.isNotBlank()) {
+                val pngProbeCandidates = linkedMapOf<String, FrameVariantOption>()
+                addDirectRawProbeForStyleFolder(
+                    into = pngProbeCandidates,
+                    repo = hydratedStyle.packRepo,
+                    branch = hydratedStyle.packBranch,
+                    folderName = hydratedStyle.folderName,
+                    extension = "png",
+                )
+                validated = validateCandidateBatch(
+                    candidates = pngProbeCandidates,
+                    gameId = hydratedStyle.gameId,
+                    styleCacheKey = styleCacheKey,
+                    expectLandscape = expectLandscape,
+                )
+            }
+
             // 3. Inspect THIS style's own `dependsOn` / `includeFiles` packages if own folder yielded zero valid frames
-            if (validated.isEmpty() && style.packRepo.isNotBlank() && !style.isFromBridge) {
+            if (validated.isEmpty() && hydratedStyle.packRepo.isNotBlank() && !hydratedStyle.isFromBridge) {
                 val depCandidates = linkedMapOf<String, FrameVariantOption>()
                 val depPaths = buildList {
-                    style.dependsOn
+                    hydratedStyle.dependsOn
                         .filter { it.endsWith(".mse-style") || it.endsWith(".mse-include") }
                         .forEach { dep ->
                             add(dep)
@@ -728,7 +764,7 @@ class MseTemplateCatalogRepository(
 
                 for (relPath in depPaths) {
                     val rootPkg = relPath.substringBefore('/')
-                    val depRepo = findRepoForFolder(rootPkg) ?: style.packRepo
+                    val depRepo = findRepoForFolder(rootPkg) ?: hydratedStyle.packRepo
                     val depBranch = findBranchForRepo(depRepo)
                     val listing = fetchOrLoadFolderListing(
                         repo = depRepo,
@@ -755,45 +791,51 @@ class MseTemplateCatalogRepository(
                 if (depCandidates.isNotEmpty()) {
                     validated = validateCandidateBatch(
                         candidates = depCandidates,
-                        gameId = style.gameId,
+                        gameId = hydratedStyle.gameId,
                         styleCacheKey = styleCacheKey,
                         expectLandscape = expectLandscape,
                     )
                 }
             }
 
-            // 4. Last-Resort Fallback ONLY for portrait Magic styles when own folder & deps had zero valid full-card frames
+            // 4. Last-Resort Fallback ONLY for portrait Magic styles when own folder & deps had zero valid full-card frames.
+            // CRITICAL CACHE ISOLATION: Fallback M15 images MUST be saved ONLY inside `MAGIC_M15_CACHE_KEY`
+            // and NEVER inside a non-M15 style's own `cached_frames/<styleCacheKey>/` directory.
             if (validated.isEmpty() && isMagic && !expectLandscape) {
                 val fallbackCandidates = linkedMapOf<String, FrameVariantOption>()
                 addDirectUnmeteredMagicRawFrames(fallbackCandidates)
                 validated = validateCandidateBatch(
                     candidates = fallbackCandidates,
-                    gameId = style.gameId,
-                    styleCacheKey = styleCacheKey,
+                    gameId = hydratedStyle.gameId,
+                    styleCacheKey = MAGIC_M15_CACHE_KEY,
                     expectLandscape = false,
-                )
+                ).map { it.copy(isFallback = true) }
             }
 
             if (validated.isEmpty()) {
                 return@withContext emptyList()
             }
 
+            val isFallbackBatch = validated.all { it.isFallback }
+            val effectivePtCacheKey = if (isFallbackBatch) MAGIC_M15_CACHE_KEY else styleCacheKey
+
             // 5. Cache matching P/T box overlays alongside base frames for Magic styles (non-blocking if absent)
-            if (isMagic && discoveredPtUrls.isEmpty() && style.packRepo.isNotBlank() && style.folderName.isNotBlank()) {
+            if (isMagic && discoveredPtUrls.isEmpty() && hydratedStyle.packRepo.isNotBlank() && hydratedStyle.folderName.isNotBlank()) {
+                val ptFolder = if (isFallbackBatch) "magic-m15-altered.mse-style" else hydratedStyle.folderName
                 addDirectMagicPtBoxUrls(
                     into = discoveredPtUrls,
-                    repo = style.packRepo,
-                    branch = style.packBranch,
-                    folderName = style.folderName,
+                    repo = if (isFallbackBatch) "Full-Magic-Pack" else hydratedStyle.packRepo,
+                    branch = if (isFallbackBatch) "main" else hydratedStyle.packBranch,
+                    folderName = ptFolder,
                 )
             }
             val enrichedWithPt = attachCachedPtBoxes(
                 variants = validated,
                 ptUrls = discoveredPtUrls,
-                styleCacheKey = styleCacheKey,
+                styleCacheKey = effectivePtCacheKey,
             )
 
-            sortFrameVariants(enrichedWithPt, style.gameId)
+            sortFrameVariants(enrichedWithPt, hydratedStyle.gameId)
         }
 
     private suspend fun validateCandidateBatch(
@@ -826,23 +868,209 @@ class MseTemplateCatalogRepository(
         }
     }
 
+    private suspend fun hydrateStyleIncludesIfNeeded(style: DiscoveredStyle): DiscoveredStyle {
+        if (style.packRepo.isBlank() || style.isFromBridge || style.includeFiles.isEmpty()) return style
+        val needsHydration = style.hitboxes.size < 3 ||
+            style.stylingFields.isEmpty() ||
+            (style.cardTemplatePrefix == null && style.cardTemplateSuffix == null && style.baseFrameChoices.isEmpty())
+        if (!needsHydration) return style
+
+        val mergedHitboxes = style.hitboxes.map { it.toDomain() }.toMutableList()
+        val mergedStyling = style.stylingFields.map { it.toDomain() }.toMutableList()
+        val mergedFrames = LinkedHashMap(style.baseFrameChoices)
+        val mergedPt = LinkedHashMap(style.ptBoxImages)
+        val mergedFonts = LinkedHashSet(style.referencedFonts)
+        var cardPrefix = style.cardTemplatePrefix
+        var cardSuffix = style.cardTemplateSuffix
+        var ptPrefix = style.ptTemplatePrefix
+        var ptSuffix = style.ptTemplateSuffix
+        var cardColorZIndex = style.cardColorZIndex
+        var rarityHitbox = style.rarityHitbox?.toDomain()
+        var anyMerged = false
+
+        for (incPath in style.includeFiles.take(3)) {
+            val incUrl = resolveAssetUrlForStyle(style, incPath)
+            val incText = rawFetchSemaphore.withPermit { fetchRawText(incUrl) } ?: continue
+            val incSpec = MseStyleParser.parseStyleText(incText, sourceLabel = style.folderName)
+            anyMerged = true
+            incSpec.hitboxes.forEach { box ->
+                if (mergedHitboxes.none { it.field.equals(box.field, ignoreCase = true) }) {
+                    mergedHitboxes.add(box)
+                }
+            }
+            incSpec.stylingFields.forEach { sf ->
+                if (mergedStyling.none { it.name.equals(sf.name, ignoreCase = true) }) {
+                    mergedStyling.add(sf)
+                }
+            }
+            incSpec.baseFrameChoices.forEach { (k, v) -> mergedFrames.putIfAbsent(k, v) }
+            incSpec.ptBoxImages.forEach { (k, v) -> mergedPt.putIfAbsent(k, v) }
+            mergedFonts.addAll(incSpec.referencedFonts)
+            if (cardPrefix == null && incSpec.cardTemplatePrefix != null) cardPrefix = incSpec.cardTemplatePrefix
+            if (cardSuffix == null && incSpec.cardTemplateSuffix != null) cardSuffix = incSpec.cardTemplateSuffix
+            if (ptPrefix == null && incSpec.ptTemplatePrefix != null) ptPrefix = incSpec.ptTemplatePrefix
+            if (ptSuffix == null && incSpec.ptTemplateSuffix != null) ptSuffix = incSpec.ptTemplateSuffix
+            if (cardColorZIndex == 0 && incSpec.cardColorZIndex != 0) cardColorZIndex = incSpec.cardColorZIndex
+            if (rarityHitbox == null && incSpec.rarityHitbox != null) rarityHitbox = incSpec.rarityHitbox
+        }
+
+        if (!anyMerged) return style
+
+        val updatedStyle = style.copy(
+            hitboxes = mergedHitboxes.sortedBy { it.zIndex }.map { MseHitboxRecord.fromDomain(it) },
+            stylingFields = mergedStyling.map { MseStylingFieldRecord.fromDomain(it) },
+            baseFrameChoices = mergedFrames,
+            ptBoxImages = mergedPt,
+            referencedFonts = mergedFonts.toList(),
+            cardTemplatePrefix = cardPrefix,
+            cardTemplateSuffix = cardSuffix,
+            ptTemplatePrefix = ptPrefix,
+            ptTemplateSuffix = ptSuffix,
+            cardColorZIndex = cardColorZIndex,
+            rarityHitbox = rarityHitbox?.let { MseHitboxRecord.fromDomain(it) },
+        )
+
+        val updatedStylesList = diskCache.styles.map { existing ->
+            if (existing.folderName.equals(style.folderName, ignoreCase = true) &&
+                existing.packRepo.equals(style.packRepo, ignoreCase = true)
+            ) {
+                updatedStyle
+            } else {
+                existing
+            }
+        }
+        persistDiskCache(diskCache.copy(styles = updatedStylesList))
+        publishMergedFlows()
+        return updatedStyle
+    }
+
+    private fun addTemplatePrefixSuffixFrames(
+        into: LinkedHashMap<String, FrameVariantOption>,
+        style: DiscoveredStyle,
+    ) {
+        val prefix = style.cardTemplatePrefix.orEmpty()
+        val rawSuffix = style.cardTemplateSuffix.orEmpty().ifBlank { "card.jpg" }
+        val colorCodes = listOf(
+            Triple("colorless", "Colorless", "c"),
+            Triple("white", "White", "w"),
+            Triple("blue", "Blue", "u"),
+            Triple("black", "Black", "b"),
+            Triple("red", "Red", "r"),
+            Triple("green", "Green", "g"),
+            Triple("multicolor", "Gold", "m"),
+            Triple("artifact", "Artifact", "a"),
+            Triple("land", "Land", "l"),
+        )
+        for ((key, label, code) in colorCodes) {
+            if (!into.containsKey(key)) {
+                val combinedRef = "$prefix$code$rawSuffix"
+                val url = resolveAssetUrlForStyle(style, combinedRef)
+                into[key] = FrameVariantOption(
+                    key = key,
+                    label = label,
+                    imageUrl = url,
+                    swatchColorHex = inferSwatchHex(key),
+                )
+            }
+        }
+    }
+
+    private fun addTemplatePrefixSuffixPtUrls(
+        into: LinkedHashMap<String, String>,
+        style: DiscoveredStyle,
+    ) {
+        if (style.ptTemplatePrefix.isNullOrEmpty() && style.ptTemplateSuffix.isNullOrEmpty()) return
+        val prefix = style.ptTemplatePrefix.orEmpty()
+        val suffix = style.ptTemplateSuffix.orEmpty().ifBlank { "pt.png" }
+        val ptCodes = mapOf(
+            "colorless" to "c",
+            "white" to "w",
+            "blue" to "u",
+            "black" to "b",
+            "red" to "r",
+            "green" to "g",
+            "multicolor" to "m",
+            "artifact" to "a",
+            "land" to "l",
+        )
+        ptCodes.forEach { (key, code) ->
+            into.putIfAbsent(key, resolveAssetUrlForStyle(style, "$prefix$code$suffix"))
+        }
+    }
+
+    /**
+     * Loads already-cached Magic mana symbol PNGs from `filesDir/cached_symbols/` synchronously (100% offline).
+     */
+    fun loadCachedMagicSymbolsSync(): Map<String, File> {
+        val result = linkedMapOf<String, File>()
+        for ((token, fileName) in MAGIC_SYMBOL_FILES) {
+            val f = File(cachedSymbolsDir, fileName)
+            if (f.exists() && f.length() > 64L) {
+                result[token] = f
+            }
+        }
+        return result
+    }
+
+    /**
+     * Lazily caches real upstream Magic mana symbol PNGs (`mana_w.png`..`mana_9.png`, `mana_t.png`,
+     * `mana_x.png`, `mana_c.png`) from `MagicSetEditorPacks/Full-Magic-Pack` into `filesDir/cached_symbols/`.
+     */
+    suspend fun ensureMagicSymbolAssetsCached(allowNetwork: Boolean = true): Map<String, File> =
+        withContext(Dispatchers.IO) {
+            val existing = loadCachedMagicSymbolsSync()
+            if (existing.size == MAGIC_SYMBOL_FILES.size || !allowNetwork) {
+                return@withContext existing
+            }
+            val missing = MAGIC_SYMBOL_FILES.filterKeys { it !in existing }
+            val fetched = coroutineScope {
+                missing.map { (token, fileName) ->
+                    async {
+                        val targetFile = File(cachedSymbolsDir, fileName)
+                        val url = "$MAGIC_SYMBOL_RAW_BASE/$fileName"
+                        val ok = rawFetchSemaphore.withPermit {
+                            val req = Request.Builder()
+                                .url(url)
+                                .header("User-Agent", "TCG-Studio-Android")
+                                .get()
+                                .build()
+                            runCatching {
+                                okHttpClient.newCall(req).execute().use { resp ->
+                                    if (!resp.isSuccessful) return@use false
+                                    val bytes = resp.body?.bytes() ?: return@use false
+                                    if (bytes.size < 64) return@use false
+                                    targetFile.writeBytes(bytes)
+                                    true
+                                }
+                            }.onFailure { err ->
+                                Log.w(TAG, "Optional mana symbol cache skipped for $fileName: ${err.message}")
+                            }.getOrDefault(false)
+                        }
+                        if (ok) token to targetFile else null
+                    }
+                }.awaitAll().filterNotNull().toMap()
+            }
+            existing + fetched
+        }
+
     private fun addDirectRawProbeForStyleFolder(
         into: LinkedHashMap<String, FrameVariantOption>,
         repo: String,
         branch: String,
         folderName: String,
+        extension: String = "jpg",
     ) {
         val baseUrl = MseTemplateCatalog.buildRawDataUrl(repo, branch, folderName, "").trimEnd('/')
         val probeSpecs = listOf(
-            Triple("colorless", "Colorless", "ccard.jpg"),
-            Triple("white", "White", "wcard.jpg"),
-            Triple("blue", "Blue", "ucard.jpg"),
-            Triple("black", "Black", "bcard.jpg"),
-            Triple("red", "Red", "rcard.jpg"),
-            Triple("green", "Green", "gcard.jpg"),
-            Triple("multicolor", "Gold", "mcard.jpg"),
-            Triple("artifact", "Artifact", "acard.jpg"),
-            Triple("land", "Land", "lcard.jpg"),
+            Triple("colorless", "Colorless", "ccard.$extension"),
+            Triple("white", "White", "wcard.$extension"),
+            Triple("blue", "Blue", "ucard.$extension"),
+            Triple("black", "Black", "bcard.$extension"),
+            Triple("red", "Red", "rcard.$extension"),
+            Triple("green", "Green", "gcard.$extension"),
+            Triple("multicolor", "Gold", "mcard.$extension"),
+            Triple("artifact", "Artifact", "acard.$extension"),
+            Triple("land", "Land", "lcard.$extension"),
         )
         for ((key, label, fileName) in probeSpecs) {
             if (!into.containsKey(key)) {
@@ -1062,41 +1290,7 @@ class MseTemplateCatalogRepository(
     private suspend fun fetchAndParseStyle(pack: CatalogPackConfig, folderName: String): DiscoveredStyle? {
         val rawUrl = MseTemplateCatalog.buildRawDataUrl(pack.repo, pack.branch, folderName, "style")
         val rawText = fetchRawText(rawUrl) ?: return null
-        var spec = MseStyleParser.parseStyleText(rawText, sourceLabel = folderName)
-
-        // Merge styling fields / hitboxes from up to 2 direct `include file:` fragments when modular
-        if (spec.includeFiles.isNotEmpty() && (spec.hitboxes.size < 3 || spec.stylingFields.isEmpty())) {
-            val mergedHitboxes = spec.hitboxes.toMutableList()
-            val mergedStyling = spec.stylingFields.toMutableList()
-            val mergedFrames = LinkedHashMap(spec.baseFrameChoices)
-            val mergedPt = LinkedHashMap(spec.ptBoxImages)
-            val mergedFonts = LinkedHashSet(spec.referencedFonts)
-            for (incPath in spec.includeFiles.take(2)) {
-                val incUrl = MseTemplateCatalog.buildRawDataUrl(pack.repo, pack.branch, folderName, incPath)
-                val incText = fetchRawText(incUrl) ?: continue
-                val incSpec = MseStyleParser.parseStyleText(incText, sourceLabel = folderName)
-                incSpec.hitboxes.forEach { box ->
-                    if (mergedHitboxes.none { it.field.equals(box.field, ignoreCase = true) }) {
-                        mergedHitboxes.add(box)
-                    }
-                }
-                incSpec.stylingFields.forEach { sf ->
-                    if (mergedStyling.none { it.name.equals(sf.name, ignoreCase = true) }) {
-                        mergedStyling.add(sf)
-                    }
-                }
-                incSpec.baseFrameChoices.forEach { (k, v) -> mergedFrames.putIfAbsent(k, v) }
-                incSpec.ptBoxImages.forEach { (k, v) -> mergedPt.putIfAbsent(k, v) }
-                mergedFonts.addAll(incSpec.referencedFonts)
-            }
-            spec = spec.copy(
-                hitboxes = mergedHitboxes.sortedBy { it.zIndex },
-                stylingFields = mergedStyling,
-                baseFrameChoices = mergedFrames,
-                ptBoxImages = mergedPt,
-                referencedFonts = mergedFonts.toList(),
-            )
-        }
+        val spec = MseStyleParser.parseStyleText(rawText, sourceLabel = folderName)
 
         val iconUrl = spec.iconFile?.let {
             MseTemplateCatalog.buildRawDataUrl(pack.repo, pack.branch, folderName, it)
@@ -1127,6 +1321,12 @@ class MseTemplateCatalogRepository(
             ptBoxImages = spec.ptBoxImages,
             symbolFontPackage = spec.symbolFontPackage,
             includeFiles = spec.includeFiles,
+            cardTemplatePrefix = spec.cardTemplatePrefix,
+            cardTemplateSuffix = spec.cardTemplateSuffix,
+            ptTemplatePrefix = spec.ptTemplatePrefix,
+            ptTemplateSuffix = spec.ptTemplateSuffix,
+            cardColorZIndex = spec.cardColorZIndex,
+            rarityHitbox = spec.rarityHitbox?.let { MseHitboxRecord.fromDomain(it) },
         )
     }
 
@@ -1303,21 +1503,52 @@ class MseTemplateCatalogRepository(
         val candidates = files.filterNot { MseStyleParser.isBlacklistedNonCardAsset(it) }
         if (candidates.isEmpty()) return
 
-        val magicMap = listOf(
-            Triple("colorless", "Colorless", listOf("ccard.jpg", "ccard.png", "colorless.jpg", "colorless.png", "card_c.jpg", "card_c.png")),
-            Triple("white", "White", listOf("wcard.jpg", "wcard.png", "white.jpg", "white.png", "card_w.jpg", "card_w.png")),
-            Triple("blue", "Blue", listOf("ucard.jpg", "ucard.png", "blue.jpg", "blue.png", "card_u.jpg", "card_u.png")),
-            Triple("black", "Black", listOf("bcard.jpg", "bcard.png", "black.jpg", "black.png", "card_b.jpg", "card_b.png")),
-            Triple("red", "Red", listOf("rcard.jpg", "rcard.png", "red.jpg", "red.png", "card_r.jpg", "card_r.png")),
-            Triple("green", "Green", listOf("gcard.jpg", "gcard.png", "green.jpg", "green.png", "card_g.jpg", "card_g.png")),
-            Triple("multicolor", "Gold", listOf("mcard.jpg", "mcard.png", "gold.jpg", "gold.png", "multi.jpg", "multi.png", "card_m.jpg", "card_m.png")),
-            Triple("artifact", "Artifact", listOf("acard.jpg", "acard.png", "artifact.jpg", "artifact.png", "card_a.jpg", "card_a.png")),
-            Triple("land", "Land", listOf("lcard.jpg", "lcard.png", "land.jpg", "land.png", "card_l.jpg", "card_l.png")),
+        val magicSpecs = listOf(
+            Triple("colorless", "Colorless", listOf("c", "colorless")),
+            Triple("white", "White", listOf("w", "white")),
+            Triple("blue", "Blue", listOf("u", "blue")),
+            Triple("black", "Black", listOf("b", "black")),
+            Triple("red", "Red", listOf("r", "red")),
+            Triple("green", "Green", listOf("g", "green")),
+            Triple("multicolor", "Gold", listOf("m", "gold", "multi", "multicolor")),
+            Triple("artifact", "Artifact", listOf("a", "artifact")),
+            Triple("land", "Land", listOf("l", "land")),
         )
-        for ((key, label, patterns) in magicMap) {
-            val matched = candidates.firstOrNull { file ->
-                val low = file.lowercase()
-                patterns.any { low == it }
+
+        for ((key, label, codes) in magicSpecs) {
+            val shortCode = codes.first()
+            val exactNames = buildList {
+                for (ext in listOf("png", "jpg", "jpeg", "webp")) {
+                    add("${shortCode}card.$ext")
+                    add("${shortCode}card3.$ext")
+                    add("${shortCode}card2.$ext")
+                    add("${shortCode}card4.$ext")
+                    add("pw_${shortCode}card.$ext")
+                    add("${shortCode}saga.$ext")
+                    add("${shortCode}frame.$ext")
+                    add("${shortCode}bg.$ext")
+                    add("${shortCode}front.$ext")
+                    add("${shortCode}borderless.$ext")
+                    add("borderless_${shortCode}card.$ext")
+                    add("${shortCode}card_borderless.$ext")
+                    add("card_${shortCode}.$ext")
+                    add("${shortCode}_card.$ext")
+                    for (alias in codes.drop(1)) {
+                        add("$alias.$ext")
+                        add("${alias}_card.$ext")
+                        add("card-$alias.$ext")
+                        add("card_$alias.$ext")
+                    }
+                }
+            }
+            val matched = exactNames.firstNotNullOfOrNull { target ->
+                candidates.firstOrNull { it.equals(target, ignoreCase = true) }
+            } ?: candidates.firstOrNull { file ->
+                val base = file.substringBeforeLast('.').lowercase()
+                base == "${shortCode}card" ||
+                    base.endsWith("_${shortCode}card") ||
+                    base.startsWith("${shortCode}card_") ||
+                    base.startsWith("${shortCode}card") && base.removePrefix("${shortCode}card").all { it.isDigit() }
             }
             if (matched != null && !into.containsKey(key)) {
                 into[key] = FrameVariantOption(
@@ -1531,10 +1762,29 @@ class MseTemplateCatalogRepository(
         )
     }
 
+    private fun workingLastSyncedEpoch(cache: CatalogDiskCache): Long = cache.lastSyncedEpochMs
+
     private fun loadDiskCacheSync(): CatalogDiskCache {
-        if (!cacheFile.exists() || cacheFile.length() == 0L) return CatalogDiskCache()
+        val loaded = if (cacheFile.exists() && cacheFile.length() > 0L) {
+            runCatching {
+                cacheAdapter.fromJson(cacheFile.readText()) ?: CatalogDiskCache()
+            }.onFailure { err ->
+                Log.w(TAG, "Failed reading disk catalog cache; falling back to starter metadata: ${err.message}")
+            }.getOrDefault(CatalogDiskCache())
+        } else {
+            CatalogDiskCache()
+        }
+        if (loaded.styles.isNotEmpty()) return loaded
+        return loadBundledStarterCatalog()
+    }
+
+    private fun loadBundledStarterCatalog(): CatalogDiskCache {
         return runCatching {
-            cacheAdapter.fromJson(cacheFile.readText()) ?: CatalogDiskCache()
+            context.assets.open("starter_mse_catalog.json").bufferedReader().use { reader ->
+                cacheAdapter.fromJson(reader.readText()) ?: CatalogDiskCache()
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Starter catalog asset unavailable: ${err.message}")
         }.getOrDefault(CatalogDiskCache())
     }
 
@@ -1653,6 +1903,37 @@ class MseTemplateCatalogRepository(
     companion object {
         private const val TAG = "MseTemplateCatalogRepo"
         const val MAGIC_M15_CACHE_KEY = "magic-m15-altered"
+        private const val MAGIC_SYMBOL_RAW_BASE =
+            "https://raw.githubusercontent.com/MagicSetEditorPacks/Full-Magic-Pack/main/data/magic-mana-small.mse-symbol-font"
+
+        private val MAGIC_SYMBOL_FILES: Map<String, String> = linkedMapOf(
+            "W" to "mana_w.png",
+            "U" to "mana_u.png",
+            "B" to "mana_b.png",
+            "R" to "mana_r.png",
+            "G" to "mana_g.png",
+            "C" to "mana_c.png",
+            "T" to "mana_t.png",
+            "X" to "mana_x.png",
+            "0" to "mana_0.png",
+            "1" to "mana_1.png",
+            "2" to "mana_2.png",
+            "3" to "mana_3.png",
+            "4" to "mana_4.png",
+            "5" to "mana_5.png",
+            "6" to "mana_6.png",
+            "7" to "mana_7.png",
+            "8" to "mana_8.png",
+            "9" to "mana_9.png",
+        )
+
+        /**
+         * Determines the exact cache directory key to write frames into.
+         * Guarantees fallback M15 frames are strictly isolated under [MAGIC_M15_CACHE_KEY]
+         * and NEVER poison a non-M15 style's own cache directory.
+         */
+        fun cacheKeyForResolvedBatch(styleCacheKey: String, isFallback: Boolean): String =
+            if (isFallback) MAGIC_M15_CACHE_KEY else styleCacheKey
 
         fun sanitizeCacheKey(raw: String): String =
             raw.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "_").trim('_').ifEmpty { "default" }

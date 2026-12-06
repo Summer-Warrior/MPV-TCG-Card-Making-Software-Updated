@@ -65,8 +65,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -168,6 +171,12 @@ fun CardsTabContent(
     isDeviceOnline: Boolean = false,
     onLoadLocalStyleUri: (Uri) -> Unit = {},
     onSyncFramesOnline: () -> Unit = {},
+    cachedSymbols: Map<String, File> = emptyMap(),
+    showFieldGuides: Boolean = false,
+    pendingFormatAction: MseFormatAction? = null,
+    onFormatActionConsumed: () -> Unit = {},
+    onZoomScaleChanged: (Float) -> Unit = {},
+    snapToIrlTrigger: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -177,6 +186,9 @@ fun CardsTabContent(
     val cards = archive.document.cards
     val activeCard = cards.getOrNull(activeCardIndex)
     val embeddedArtBytes = archive.getArtBytes(activeCardIndex)
+    val embeddedSetSymbolBytes = remember(archive.document.setInfo.symbolFile, archive.embeddedBlobs) {
+        archive.document.setInfo.symbolFile?.let { archive.embeddedBlobs[it] }
+    }
     val isProtectedCanonCard = splitOffManifest?.preserveAllOriginalOfficialCards == true &&
         activeCard?.isCanonOriginal == true
 
@@ -218,6 +230,24 @@ fun CardsTabContent(
     var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
     var showCardTableSheet by remember { mutableStateOf(false) }
     var showInlineCardListOnCompact by remember { mutableStateOf(false) }
+
+    LaunchedEffect(snapToIrlTrigger) {
+        if (snapToIrlTrigger > 0) {
+            viewportScale = 1.0f
+            viewportOffset = Offset.Zero
+        }
+    }
+    LaunchedEffect(viewportScale) {
+        onZoomScaleChanged(viewportScale)
+    }
+    LaunchedEffect(pendingFormatAction) {
+        if (pendingFormatAction != null && editTarget == null) {
+            editTarget = CardFieldEditTarget.SingleField(
+                fieldKey = "rule text",
+                initialValue = activeCard?.ruleText.orEmpty(),
+            )
+        }
+    }
 
     val activeVariant = offlineFrame?.activeVariant
     val activeVariantUrl = activeVariant?.imageUrl
@@ -380,7 +410,10 @@ fun CardsTabContent(
                                 card = activeCard,
                                 setCode = archive.document.setInfo.setCode,
                                 embeddedArtBytes = embeddedArtBytes,
+                                embeddedSetSymbolBytes = embeddedSetSymbolBytes,
                                 customFontFamily = customCardFontFamily,
+                                cachedSymbols = cachedSymbols,
+                                showFieldGuides = showFieldGuides,
                                 activeFieldKey = activeFieldKeyFromTarget(editTarget),
                                 onFrameImageError = { frameLoadFailedForUrl = true },
                                 onTapField = { target -> editTarget = target },
@@ -396,6 +429,7 @@ fun CardsTabContent(
                                 borderColorSpec = archive.document.setInfo.borderColor,
                                 frameColorKey = activeFrameColorKey,
                                 customFontFamily = customCardFontFamily,
+                                cachedSymbols = cachedSymbols,
                                 embeddedArtBytes = embeddedArtBytes,
                                 onEditName = {
                                     editTarget = CardFieldEditTarget.SingleField("name", activeCard?.name.orEmpty())
@@ -521,23 +555,29 @@ fun CardsTabContent(
                         }
                     }
                 } else {
+                    val isFallback = offlineFrame?.isFallbackFrame == true || activeVariant?.isFallback == true
                     Text(
-                        text = buildString {
-                            if (activeFramework != null) {
-                                append("${activeFramework.effectiveShortName} • ")
+                        text = if (isFallback) {
+                            "Using M15 fallback — connect Termux Bridge or import local .mse-style for exact scripted frame"
+                        } else {
+                            buildString {
+                                if (activeFramework != null) {
+                                    append("${activeFramework.effectiveShortName} • ")
+                                }
+                                if (localFrameFileExists) {
+                                    append("Cached ${styleSpec.shortName} Frame • ")
+                                }
+                                append(stringResource(R.string.offline_frame_caption))
                             }
-                            if (localFrameFileExists) {
-                                append("Local Cached Frame • ")
-                            }
-                            append(stringResource(R.string.offline_frame_caption))
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isFallback) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
+                            .padding(horizontal = 16.dp)
+                            .testTag("offline_frame_status_caption"),
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -709,6 +749,8 @@ fun CardsTabContent(
                 onSelectTarget = { nextTarget -> editTarget = nextTarget },
                 onUpdateCardFields = onUpdateCardFields,
                 onDismiss = { editTarget = null },
+                pendingFormatAction = pendingFormatAction,
+                onFormatActionConsumed = onFormatActionConsumed,
             )
         }
 
@@ -724,6 +766,7 @@ fun CardsTabContent(
                 onDeleteCard = onDeleteCard,
                 onUpdateCardNotes = { notes -> onUpdateCardFields(mapOf("notes" to notes)) },
                 showCardNotesPane = false,
+                enableCompactNotesTab = true,
                 onExpandFullSheet = { showCardTableSheet = true },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -948,7 +991,10 @@ private fun RealUpstreamBaseFrameCompositor(
     card: MseCardView?,
     setCode: String,
     embeddedArtBytes: ByteArray?,
+    embeddedSetSymbolBytes: ByteArray?,
     customFontFamily: FontFamily?,
+    cachedSymbols: Map<String, File>,
+    showFieldGuides: Boolean,
     activeFieldKey: String?,
     onFrameImageError: () -> Unit,
     onTapField: (CardFieldEditTarget) -> Unit,
@@ -962,11 +1008,19 @@ private fun RealUpstreamBaseFrameCompositor(
     }
     val cardW = styleSpec.cardWidthPx.coerceAtLeast(1).toFloat()
     val cardH = styleSpec.cardHeightPx.coerceAtLeast(1).toFloat()
+    val effectiveCardFontFamily = customFontFamily ?: FontFamily.Serif
 
     val userArtBitmap = remember(embeddedArtBytes) {
         embeddedArtBytes?.let { bytes ->
             runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
                 .onFailure { Log.w("CardsTabContent", "Could not decode embedded card art: ${it.message}") }
+                .getOrNull()
+        }
+    }
+    val setSymbolBitmap = remember(embeddedSetSymbolBytes) {
+        embeddedSetSymbolBytes?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                .onFailure { Log.w("CardsTabContent", "Could not decode embedded set symbol: ${it.message}") }
                 .getOrNull()
         }
     }
@@ -982,8 +1036,34 @@ private fun RealUpstreamBaseFrameCompositor(
             k == "image" || k == "art" || k == "image 1" || k == "card image"
         }
     }
-    val artBehindFrame = artBox != null && artBox.zIndex <= 0 &&
-        (variant.localFilePath ?: frameImageUrl).endsWith(".png", ignoreCase = true)
+    val isPngFrame = (variant.localFilePath ?: frameImageUrl).endsWith(".png", ignoreCase = true)
+    val artWindowIsTransparent = remember(loadedFrameBitmap, artBox, cardW, cardH) {
+        val bmp = loadedFrameBitmap
+        if (bmp == null || artBox == null) false
+        else isArtWindowTransparentOnBitmap(bmp, artBox, cardW, cardH)
+    }
+    val artBehindFrame = artBox != null && (
+        (isPngFrame && artBox.zIndex <= styleSpec.cardColorZIndex) || artWindowIsTransparent
+    )
+
+    // Inspect P/T box overlay intrinsic dimensions so full-card transparent overlays scale fillMaxSize
+    // while cropped P/T plates render aligned over the P/T hitbox.
+    val ptBoxModel: Any? = remember(variant.ptBoxLocalFilePath, variant.ptBoxImageUrl) {
+        variant.ptBoxLocalFilePath?.let(::File)?.takeIf { it.exists() }
+            ?: variant.ptBoxImageUrl?.takeIf { it.isNotBlank() }
+    }
+    val localPtIntrinsicWidth = remember(variant.ptBoxLocalFilePath) {
+        variant.ptBoxLocalFilePath?.let { path ->
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, opts)
+                opts.outWidth
+            }.getOrDefault(0)
+        } ?: 0
+    }
+    var runtimePtIntrinsicWidth by remember(ptBoxModel) { mutableIntStateOf(localPtIntrinsicWidth) }
+    val ptBoxIsFullCardOverlay = runtimePtIntrinsicWidth >= 250
+    val hasCardPtStats = !card?.ptSummary.isNullOrBlank()
 
     BoxWithConstraints(
         modifier = modifier
@@ -1073,6 +1153,19 @@ private fun RealUpstreamBaseFrameCompositor(
                     )
                 }
 
+                if (showFieldGuides && userArtBitmap == null) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawRoundRect(
+                            color = Color(0x882667B0),
+                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                            style = Stroke(
+                                width = 1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f)),
+                            ),
+                        )
+                    }
+                }
+
                 if (userArtBitmap != null) {
                     Row(
                         modifier = Modifier
@@ -1116,20 +1209,92 @@ private fun RealUpstreamBaseFrameCompositor(
                         }
                     }
                 } else {
-                    // Strictly NO default artwork and ZERO dark pill clutter over authentic MSE frames:
-                    // Clean transparent tap window — tapping anywhere in the art frame opens Photo Picker + Cropper.
                     Spacer(modifier = Modifier.fillMaxSize())
                 }
             }
         }
 
-        // Layer 4: Core Visible Card Fields Only — Authentic MSE Typography, Real P/T Box Overlay & Clean Focus Box
+        // Layer 3.5: Full-Card Transparent P/T Box Overlay (if upstream P/T asset is full-card sized >= 250px)
+        if (hasCardPtStats && ptBoxModel != null && ptBoxIsFullCardOverlay) {
+            AsyncImage(
+                model = ptBoxModel,
+                contentDescription = null,
+                contentScale = ContentScale.FillBounds,
+                onState = { state ->
+                    if (state is AsyncImagePainter.State.Success) {
+                        val w = (state.result.drawable as? BitmapDrawable)?.bitmap?.width
+                            ?: state.result.drawable.intrinsicWidth
+                        if (w > 0) runtimePtIntrinsicWidth = w
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // Layer 3.8: Tappable Set / Rarity Emblem on Card Face
+        val rarityBox = remember(styleSpec, cardW, cardH) {
+            styleSpec.rarityHitbox ?: if (styleSpec.game.equals("magic", ignoreCase = true)) {
+                MseHitbox(
+                    field = "rarity",
+                    left = 314f * (cardW / 375f),
+                    top = 296f * (cardH / 523f),
+                    width = 26f * (cardW / 375f),
+                    height = 22f * (cardH / 523f),
+                    zIndex = 2,
+                )
+            } else {
+                null
+            }
+        }
+        rarityBox?.let { rBox ->
+            val rLeftPx = (rBox.left / cardW) * containerW
+            val rTopPx = (rBox.top / cardH) * containerH
+            val rWidthDp = with(density) { ((rBox.width / cardW) * containerW).toDp() }.coerceAtLeast(16.dp)
+            val rHeightDp = with(density) { ((rBox.height / cardH) * containerH).toDp() }.coerceAtLeast(14.dp)
+            val rarityFocused = activeFieldKey == "rarity"
+
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(rLeftPx.roundToInt(), rTopPx.roundToInt()) }
+                    .width(rWidthDp)
+                    .height(rHeightDp)
+                    .clickable {
+                        onTapField(CardFieldEditTarget.SingleField("rarity", card?.rarity.orEmpty()))
+                    }
+                    .testTag("hitbox_rarity"),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (setSymbolBitmap != null) {
+                    Image(
+                        bitmap = setSymbolBitmap.asImageBitmap(),
+                        contentDescription = "Set rarity symbol",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    MseRarityEmblemBadge(
+                        rarity = card?.rarity.orEmpty(),
+                        sizeDp = minOf(rWidthDp, rHeightDp).coerceIn(12.dp, 22.dp),
+                    )
+                }
+                if (rarityFocused || showFieldGuides) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawRoundRect(
+                            color = if (rarityFocused) Color(0xDD2667B0) else Color(0x662667B0),
+                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                            style = Stroke(
+                                width = 1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 3f)),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Layer 4: Core Visible Card Fields Only — Authentic MSE Serif Typography, Inline Mana Symbols & Clean Focus Box
         val textHitboxes = remember(effectiveHitboxes, styleSpec.game) {
             prepareOverlayTextHitboxes(effectiveHitboxes, styleSpec.game)
-        }
-        val ptBoxModel: Any? = remember(variant.ptBoxLocalFilePath, variant.ptBoxImageUrl) {
-            variant.ptBoxLocalFilePath?.let(::File)?.takeIf { it.exists() }
-                ?: variant.ptBoxImageUrl?.takeIf { it.isNotBlank() }
         }
         val cardNameForSubstitution = card?.name.orEmpty()
         val focusRingColor = MaterialTheme.colorScheme.primary
@@ -1152,12 +1317,21 @@ private fun RealUpstreamBaseFrameCompositor(
                     (activeFieldKey == "pt" && (fieldKey == "power" || fieldKey == "toughness"))
                 )
 
-            // Composite real cached P/T box PNG behind P/T text ONLY when stats exist
-            if (isPtField && !isEmpty && ptBoxModel != null) {
+            // Composite cropped P/T plate directly behind P/T text ONLY when stats exist & asset is NOT full-card
+            if (isPtField && !isEmpty && ptBoxModel != null && !ptBoxIsFullCardOverlay) {
                 AsyncImage(
                     model = ptBoxModel,
                     contentDescription = null,
                     contentScale = ContentScale.FillBounds,
+                    onState = { state ->
+                        if (state is AsyncImagePainter.State.Success) {
+                            val w = (state.result.drawable as? BitmapDrawable)?.bitmap?.width
+                                ?: state.result.drawable.intrinsicWidth
+                            if (w > 0 && w != runtimePtIntrinsicWidth) {
+                                runtimePtIntrinsicWidth = w
+                            }
+                        }
+                    },
                     modifier = Modifier
                         .offset { IntOffset((leftPx - 4f).roundToInt(), (topPx - 2f).roundToInt()) }
                         .width((widthDp + 8.dp).coerceAtLeast(32.dp))
@@ -1196,8 +1370,8 @@ private fun RealUpstreamBaseFrameCompositor(
             val fontSizeSp = ((hitbox.fontSize ?: defaultFontSizeForField(fieldKey)) * scaleFactor)
                 .coerceIn(8f, 18f).sp
             val textColor = when {
-                isEmpty && isDarkRegion -> Color(0xFFF5F5F5).copy(alpha = 0.45f)
-                isEmpty -> Color(0xFF111111).copy(alpha = 0.36f)
+                isEmpty && isDarkRegion -> Color(0xFFF5F5F5).copy(alpha = 0.42f)
+                isEmpty -> Color(0xFF111111).copy(alpha = 0.34f)
                 else -> resolvedInkColor
             }
             val textShadow = if (isDarkRegion) {
@@ -1233,17 +1407,31 @@ private fun RealUpstreamBaseFrameCompositor(
                 }
             }
 
-            val formattedDisplay = remember(resolvedValue, cardNameForSubstitution, isCastingCostField, isEmpty, placeholder) {
+            // Clean Desktop MSE Field Guides: hide placeholder labels unless `showFieldGuides` is toggled on
+            val (formattedDisplay, inlineTokens) = remember(
+                resolvedValue,
+                cardNameForSubstitution,
+                isCastingCostField,
+                isEmpty,
+                placeholder,
+                showFieldGuides,
+            ) {
                 if (isEmpty) {
-                    AnnotatedString(if (isPtField) "" else placeholder)
+                    val hint = if (showFieldGuides && !isPtField) placeholder else ""
+                    AnnotatedString(hint) to emptySet<String>()
                 } else {
-                    formatMseDisplayText(
+                    formatMseDisplayTextWithInlineSymbols(
                         raw = resolvedValue,
                         cardName = cardNameForSubstitution,
                         isCastingCostField = isCastingCostField,
                     )
                 }
             }
+            val inlineContent = rememberMseInlineManaContent(
+                tokens = inlineTokens,
+                cachedSymbols = cachedSymbols,
+                pipSizeSp = fontSizeSp,
+            )
 
             Box(
                 modifier = Modifier
@@ -1258,52 +1446,123 @@ private fun RealUpstreamBaseFrameCompositor(
                     .testTag("hitbox_${fieldKey.replace(' ', '_')}"),
                 contentAlignment = contentAlignment,
             ) {
-                // Authentic subtle MSE dashed focus rectangle ONLY on the actively focused field
-                if (isFocused) {
+                // Authentic subtle MSE dashed focus / field guide rectangle
+                if (isFocused || showFieldGuides) {
                     Canvas(modifier = Modifier.matchParentSize()) {
                         drawRoundRect(
-                            color = focusRingColor.copy(alpha = 0.85f),
+                            color = if (isFocused) {
+                                focusRingColor.copy(alpha = 0.88f)
+                            } else {
+                                focusRingColor.copy(alpha = 0.42f)
+                            },
                             cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
                             style = Stroke(
-                                width = 1.2.dp.toPx(),
+                                width = if (isFocused) 1.2.dp.toPx() else 0.8.dp.toPx(),
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f)),
                             ),
                         )
                     }
                 }
-                Text(
-                    text = formattedDisplay,
-                    style = TextStyle(
-                        fontFamily = customFontFamily ?: MaterialTheme.typography.bodyMedium.fontFamily,
-                        fontSize = fontSizeSp,
-                        lineHeight = (fontSizeSp.value * 1.18f).sp,
-                        fontWeight = if (
-                            fieldKey == "name" || fieldKey == "title" || isPtField
+                if (formattedDisplay.isNotEmpty()) {
+                    Text(
+                        text = formattedDisplay,
+                        inlineContent = inlineContent,
+                        style = TextStyle(
+                            fontFamily = effectiveCardFontFamily,
+                            fontSize = fontSizeSp,
+                            lineHeight = (fontSizeSp.value * 1.18f).sp,
+                            fontWeight = if (
+                                fieldKey == "name" || fieldKey == "title" || isPtField
+                            ) {
+                                FontWeight.SemiBold
+                            } else {
+                                FontWeight.Normal
+                            },
+                            fontStyle = if (fieldKey.contains("flavor")) FontStyle.Italic else FontStyle.Normal,
+                            color = textColor,
+                            textAlign = textAlign,
+                            shadow = textShadow,
+                        ),
+                        maxLines = if (
+                            fieldKey.contains("rule") || fieldKey == "text" ||
+                            fieldKey.contains("flavor") || fieldKey.contains("desc") ||
+                            fieldKey == "effect"
                         ) {
-                            FontWeight.SemiBold
+                            6
                         } else {
-                            FontWeight.Normal
+                            1
                         },
-                        fontStyle = if (fieldKey.contains("flavor")) FontStyle.Italic else FontStyle.Normal,
-                        color = textColor,
-                        textAlign = textAlign,
-                        shadow = textShadow,
-                    ),
-                    maxLines = if (
-                        fieldKey.contains("rule") || fieldKey == "text" ||
-                        fieldKey.contains("flavor") || fieldKey.contains("desc") ||
-                        fieldKey == "effect"
-                    ) {
-                        6
-                    } else {
-                        1
-                    },
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+internal fun MseRarityEmblemBadge(
+    rarity: String,
+    sizeDp: androidx.compose.ui.unit.Dp = 16.dp,
+    modifier: Modifier = Modifier,
+) {
+    val (fill, borderColor) = when (rarity.trim().lowercase()) {
+        "uncommon", "u" -> Color(0xFFC5CED8) to Color(0xFF1F232A)
+        "rare", "r" -> Color(0xFFD4AF37) to Color(0xFF2B2006)
+        "mythic rare", "mythic", "m" -> Color(0xFFD9531E) to Color(0xFF331104)
+        "special", "s" -> Color(0xFF9B59B6) to Color(0xFF281133)
+        "basic land", "land", "l" -> Color(0xFF3A3D45) to Color(0xFFDADCE2)
+        else -> Color(0xFF1E2026) to Color(0xFFDADCE2)
+    }
+    Box(
+        modifier = modifier.size(sizeDp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(sizeDp * 0.72f)
+                .rotate(45f)
+                .clip(RoundedCornerShape(2.dp))
+                .background(fill)
+                .border(1.2.dp, borderColor, RoundedCornerShape(2.dp)),
+        )
+    }
+}
+
+/**
+ * Samples 5 interior pixels (center + 4 quadrants) of the card's art window on the loaded frame bitmap
+ * to detect transparent PNG art cutouts (e.g., Planeswalker, Borderless, Showcase frames).
+ */
+internal fun isArtWindowTransparentOnBitmap(
+    bitmap: Bitmap,
+    artBox: MseHitbox,
+    cardW: Float,
+    cardH: Float,
+): Boolean {
+    val bw = bitmap.width
+    val bh = bitmap.height
+    if (bw <= 0 || bh <= 0 || cardW <= 0f || cardH <= 0f) return false
+    val normL = (artBox.left / cardW).coerceIn(0f, 0.98f)
+    val normT = (artBox.top / cardH).coerceIn(0f, 0.98f)
+    val normW = (artBox.width / cardW).coerceIn(0.02f, 1f - normL)
+    val normH = (artBox.height / cardH).coerceIn(0.02f, 1f - normT)
+
+    val samplePoints = listOf(
+        0.50f to 0.50f,
+        0.25f to 0.25f,
+        0.75f to 0.25f,
+        0.25f to 0.75f,
+        0.75f to 0.75f,
+    )
+    var transparentCount = 0
+    for ((fx, fy) in samplePoints) {
+        val x = ((normL + normW * fx) * bw).toInt().coerceIn(0, bw - 1)
+        val y = ((normT + normH * fy) * bh).toInt().coerceIn(0, bh - 1)
+        val alpha = AndroidColor.alpha(bitmap.getPixel(x, y))
+        if (alpha < 128) transparentCount++
+    }
+    return transparentCount >= 3
 }
 
 private fun sampleRegionLuminance(
@@ -1407,6 +1666,7 @@ private fun StructuredOfflineCardLayout(
     borderColorSpec: String,
     frameColorKey: String,
     customFontFamily: FontFamily?,
+    cachedSymbols: Map<String, File>,
     embeddedArtBytes: ByteArray?,
     onEditName: () -> Unit,
     onEditCost: () -> Unit,
@@ -1421,6 +1681,7 @@ private fun StructuredOfflineCardLayout(
 ) {
     val outerBorderColor = remember(borderColorSpec) { parseMseBorderColor(borderColorSpec) }
     val palette = remember(frameColorKey) { resolveMseSheetPalette(frameColorKey) }
+    val effectiveCardFont = customFontFamily ?: FontFamily.Serif
     val footerIsDarkBorder = remember(outerBorderColor) {
         (0.2126f * outerBorderColor.red + 0.7152f * outerBorderColor.green + 0.0722f * outerBorderColor.blue) < 0.45f
     }
@@ -1479,7 +1740,7 @@ private fun StructuredOfflineCardLayout(
                                 Text(
                                     text = nameText.ifBlank { "Card Name" },
                                     style = MaterialTheme.typography.titleSmall.copy(
-                                        fontFamily = customFontFamily ?: MaterialTheme.typography.titleSmall.fontFamily,
+                                        fontFamily = effectiveCardFont,
                                         fontWeight = FontWeight.SemiBold,
                                     ),
                                     color = if (nameText.isBlank()) palette.barHint else palette.barInk,
@@ -1499,10 +1760,16 @@ private fun StructuredOfflineCardLayout(
                                     .testTag("card_field_cost"),
                             ) {
                                 val costText = card?.castingCost.orEmpty()
+                                val (costAnnotated, costTokens) = remember(costText) {
+                                    if (costText.isBlank()) AnnotatedString("Cost") to emptySet()
+                                    else formatMseDisplayTextWithInlineSymbols(costText, "", isCastingCostField = true)
+                                }
+                                val costInline = rememberMseInlineManaContent(costTokens, cachedSymbols, 12.sp)
                                 Text(
-                                    text = costText.ifBlank { "Cost" },
+                                    text = costAnnotated,
+                                    inlineContent = costInline,
                                     style = MaterialTheme.typography.labelLarge.copy(
-                                        fontFamily = customFontFamily ?: MaterialTheme.typography.labelLarge.fontFamily,
+                                        fontFamily = effectiveCardFont,
                                         fontWeight = FontWeight.Bold,
                                     ),
                                     color = if (costText.isBlank()) palette.barHint else palette.barInk,
@@ -1626,7 +1893,7 @@ private fun StructuredOfflineCardLayout(
                         Text(
                             text = typeText.ifBlank { "Card Type — Subtype" },
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = customFontFamily ?: MaterialTheme.typography.bodySmall.fontFamily,
+                                fontFamily = effectiveCardFont,
                                 fontWeight = FontWeight.SemiBold,
                             ),
                             color = if (typeText.isBlank()) palette.barHint else palette.barInk,
@@ -1650,6 +1917,11 @@ private fun StructuredOfflineCardLayout(
                         ) {
                             Column(modifier = Modifier.fillMaxSize()) {
                                 val rulesText = card?.ruleText.orEmpty()
+                                val (rulesAnnotated, rulesTokens) = remember(rulesText, card?.name) {
+                                    if (rulesText.isBlank()) AnnotatedString("Tap to add rules text") to emptySet()
+                                    else formatMseDisplayTextWithInlineSymbols(rulesText, card?.name.orEmpty(), false)
+                                }
+                                val rulesInline = rememberMseInlineManaContent(rulesTokens, cachedSymbols, 11.sp)
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1659,9 +1931,10 @@ private fun StructuredOfflineCardLayout(
                                         .testTag("card_field_rules"),
                                 ) {
                                     Text(
-                                        text = rulesText.ifBlank { "Tap to add rules text" },
+                                        text = rulesAnnotated,
+                                        inlineContent = rulesInline,
                                         style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = customFontFamily ?: MaterialTheme.typography.bodySmall.fontFamily,
+                                            fontFamily = effectiveCardFont,
                                         ),
                                         color = if (rulesText.isBlank()) palette.barHint else palette.barInk,
                                         overflow = TextOverflow.Ellipsis,
@@ -1685,7 +1958,7 @@ private fun StructuredOfflineCardLayout(
                                     Text(
                                         text = flavorText.ifBlank { "Flavor text" },
                                         style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = customFontFamily ?: MaterialTheme.typography.bodySmall.fontFamily,
+                                            fontFamily = effectiveCardFont,
                                             fontStyle = FontStyle.Italic,
                                         ),
                                         color = palette.barHint,
@@ -1713,7 +1986,7 @@ private fun StructuredOfflineCardLayout(
                             Text(
                                 text = ptText.ifBlank { "P / T" },
                                 style = MaterialTheme.typography.labelLarge.copy(
-                                    fontFamily = customFontFamily ?: MaterialTheme.typography.labelLarge.fontFamily,
+                                    fontFamily = effectiveCardFont,
                                     fontWeight = FontWeight.Bold,
                                 ),
                                 color = if (ptText.isBlank()) palette.barHint else palette.barInk,

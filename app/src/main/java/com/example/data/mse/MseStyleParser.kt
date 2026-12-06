@@ -18,7 +18,10 @@ object MseStyleParser {
     private val ELSE_NUMBER_REGEX = Regex("\\belse\\s+(-?\\d+(?:\\.\\d+)?)")
     private val QUOTED_STRING_REGEX = Regex("\"([^\"]+)\"")
     private val IMAGE_FILE_REGEX = Regex("([A-Za-z0-9_./\\- ]+\\.(?:png|jpg|jpeg|webp))", RegexOption.IGNORE_CASE)
+    private val QUOTED_IMAGE_REGEX = Regex("\"([^\"]+\\.(?:png|jpg|jpeg|webp))\"", RegexOption.IGNORE_CASE)
     private val RGB_REGEX = Regex("rgb\\s*\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\)", RegexOption.IGNORE_CASE)
+    private val TEMPLATE_CARD_PAIR_REGEX = Regex("\\bcard\\s*:\\s*\"([^\"]*)\"", RegexOption.IGNORE_CASE)
+    private val TEMPLATE_PT_PAIR_REGEX = Regex("\\bpt\\s*:\\s*\"([^\"]*)\"", RegexOption.IGNORE_CASE)
 
     private val FRAME_FIELD_KEYS = setOf(
         "card color",
@@ -127,11 +130,20 @@ object MseStyleParser {
         var defaultFrameImage: String? = null
         var symbolFontPackage: String? = null
         var usesScriptedBackground = false
+        var cardTemplatePrefix: String? = null
+        var cardTemplateSuffix: String? = null
+        var ptTemplatePrefix: String? = null
+        var ptTemplateSuffix: String? = null
+        var cardColorZIndex = 0
+        var hasExplicitCardColorZIndex = false
+        var rarityHitbox: MseHitbox? = null
 
         var inCardStyle = false
         var inDependsOn = false
         var inStylingField = false
         var inStylingChoices = false
+        var inInitScript = false
+        var activeTemplateMap: String? = null // "prefix" | "suffix"
 
         var stylingName = ""
         var stylingType = "choice"
@@ -196,11 +208,16 @@ object MseStyleParser {
             val resolvedWidth = w ?: if (r != null && resolvedLeft != null) r - resolvedLeft else null
             val resolvedHeight = h ?: if (b != null && resolvedTop != null) b - resolvedTop else null
 
+            if (fieldName == "card color" || (!hasExplicitCardColorZIndex && (fieldName == "background" || fieldName == "frame"))) {
+                cardColorZIndex = zIndex
+                if (fieldName == "card color") hasExplicitCardColorZIndex = true
+            }
+
             if (resolvedLeft != null && resolvedTop != null &&
                 resolvedWidth != null && resolvedHeight != null &&
                 resolvedWidth > 0f && resolvedHeight > 0f
             ) {
-                hitboxes += MseHitbox(
+                val box = MseHitbox(
                     field = fieldName,
                     left = resolvedLeft,
                     top = resolvedTop,
@@ -213,6 +230,10 @@ object MseStyleParser {
                     alignment = fieldAlignment,
                     isHiddenOrConditional = fieldHiddenOrConditional,
                 )
+                hitboxes += box
+                if (fieldName == "rarity") {
+                    rarityHitbox = box
+                }
             }
 
             currentField = null
@@ -263,12 +284,43 @@ object MseStyleParser {
                 }
             }
 
+            fun inspectTemplateMapLine(lineText: String) {
+                val lower = lineText.lowercase()
+                if (lower.contains("template_prefix") && lower.contains(":=")) {
+                    activeTemplateMap = "prefix"
+                } else if (lower.contains("template_suffix") && lower.contains(":=")) {
+                    activeTemplateMap = "suffix"
+                }
+                val currentMap = activeTemplateMap ?: return
+                TEMPLATE_CARD_PAIR_REGEX.find(lineText)?.groupValues?.getOrNull(1)?.let { v ->
+                    if (currentMap == "prefix" && cardTemplatePrefix == null) cardTemplatePrefix = v
+                    if (currentMap == "suffix" && cardTemplateSuffix == null) cardTemplateSuffix = v
+                }
+                TEMPLATE_PT_PAIR_REGEX.find(lineText)?.groupValues?.getOrNull(1)?.let { v ->
+                    if (currentMap == "prefix" && ptTemplatePrefix == null) ptTemplatePrefix = v
+                    if (currentMap == "suffix" && ptTemplateSuffix == null) ptTemplateSuffix = v
+                }
+                if (lineText.contains(']')) {
+                    activeTemplateMap = null
+                }
+            }
+
+            if (inInitScript || trimmed.startsWith("template_prefix", ignoreCase = true) || trimmed.startsWith("template_suffix", ignoreCase = true) || activeTemplateMap != null) {
+                inspectTemplateMapLine(trimmed)
+            }
+
             when (tabs) {
                 0 -> {
                     flushCurrentField()
                     flushStylingField()
                     inCardStyle = false
                     inDependsOn = false
+                    inInitScript = false
+                    if (!trimmed.startsWith("template_prefix", ignoreCase = true) &&
+                        !trimmed.startsWith("template_suffix", ignoreCase = true)
+                    ) {
+                        activeTemplateMap = null
+                    }
                     val colon = trimmed.indexOf(':')
                     if (colon > 0) {
                         val key = trimmed.substring(0, colon).trim().lowercase()
@@ -283,6 +335,10 @@ object MseStyleParser {
                             "card height" -> extractNumeric(value)?.toInt()?.let { if (it > 0) cardHeight = it }
                             "card dpi" -> extractNumeric(value)?.toInt()?.let { if (it > 0) cardDpi = it }
                             "card style" -> inCardStyle = true
+                            "init script" -> {
+                                inInitScript = true
+                                if (value.isNotEmpty()) inspectTemplateMapLine(value)
+                            }
                             "styling field" -> inStylingField = true
                             "depends on" -> {
                                 inDependsOn = true
@@ -367,8 +423,9 @@ object MseStyleParser {
                                 "choice images" -> subBlock = "choice images"
                                 "default" -> {
                                     if (isFrameField) {
-                                        if (value.contains("script:") || value.contains('{') || value.contains("card_background")) {
+                                        if (value.isEmpty() || value.contains("script:") || value.contains('{') || value.contains("card_background")) {
                                             usesScriptedBackground = true
+                                            subBlock = "default script"
                                         }
                                         extractImageReference(value)?.let { imgRef ->
                                             if (defaultFrameImage == null && !isBlacklistedNonCardAsset(imgRef)) {
@@ -376,6 +433,9 @@ object MseStyleParser {
                                             }
                                         }
                                     } else if (isPtField) {
+                                        if (value.isEmpty() || value.contains("script:") || value.contains('{')) {
+                                            subBlock = "default script"
+                                        }
                                         extractImageReference(value)?.let { imgRef ->
                                             ptBoxImages.putIfAbsent("default", imgRef)
                                         }
@@ -445,6 +505,34 @@ object MseStyleParser {
                                             ptBoxImages[choiceKey.lowercase()] = imgRef
                                         }
                                     }
+                                } else if (isFrameField) {
+                                    extractAllQuotedImageReferences(trimmed).forEach { imgRef ->
+                                        if (!isBlacklistedNonCardAsset(imgRef)) {
+                                            val key = imgRef.substringAfterLast('/').substringBeforeLast('.').lowercase()
+                                            baseFrameChoices.putIfAbsent(key, imgRef)
+                                            if (defaultFrameImage == null) defaultFrameImage = imgRef
+                                        }
+                                    }
+                                }
+                            }
+
+                            "default script" -> {
+                                if (isFrameField) {
+                                    if (trimmed.contains("card_background") || trimmed.contains("script:")) {
+                                        usesScriptedBackground = true
+                                    }
+                                    extractAllQuotedImageReferences(trimmed).forEach { imgRef ->
+                                        if (!isBlacklistedNonCardAsset(imgRef)) {
+                                            val key = imgRef.substringAfterLast('/').substringBeforeLast('.').lowercase()
+                                            baseFrameChoices.putIfAbsent(key, imgRef)
+                                            if (defaultFrameImage == null) defaultFrameImage = imgRef
+                                        }
+                                    }
+                                } else if (isPtField) {
+                                    extractAllQuotedImageReferences(trimmed).forEach { imgRef ->
+                                        val key = imgRef.substringAfterLast('/').substringBeforeLast('.').lowercase()
+                                        ptBoxImages.putIfAbsent(key, imgRef)
+                                    }
                                 }
                             }
 
@@ -467,9 +555,21 @@ object MseStyleParser {
                 else -> {
                     // Deeper indentation (tab depth 4+): scripted choice images or multi-line coordinate scripts
                     if (inCardStyle && currentField != null) {
-                        if (currentField in FRAME_FIELD_KEYS && subBlock == "choice images") {
+                        if (currentField in FRAME_FIELD_KEYS && (subBlock == "choice images" || subBlock == "default script")) {
                             if (trimmed.contains("card_background") || trimmed.contains("script:")) {
                                 usesScriptedBackground = true
+                            }
+                            extractAllQuotedImageReferences(trimmed).forEach { imgRef ->
+                                if (!isBlacklistedNonCardAsset(imgRef)) {
+                                    val key = imgRef.substringAfterLast('/').substringBeforeLast('.').lowercase()
+                                    baseFrameChoices.putIfAbsent(key, imgRef)
+                                    if (defaultFrameImage == null) defaultFrameImage = imgRef
+                                }
+                            }
+                        } else if (currentField in PT_FIELD_KEYS && (subBlock == "choice images" || subBlock == "default script")) {
+                            extractAllQuotedImageReferences(trimmed).forEach { imgRef ->
+                                val key = imgRef.substringAfterLast('/').substringBeforeLast('.').lowercase()
+                                ptBoxImages.putIfAbsent(key, imgRef)
                             }
                         } else if (subBlock == null && pendingCoordKey != null) {
                             val coordKey = pendingCoordKey!!
@@ -533,6 +633,12 @@ object MseStyleParser {
             ptBoxImages = ptBoxImages.toMap(),
             symbolFontPackage = symbolFontPackage,
             includeFiles = includeFiles.toList(),
+            cardTemplatePrefix = cardTemplatePrefix,
+            cardTemplateSuffix = cardTemplateSuffix,
+            ptTemplatePrefix = ptTemplatePrefix,
+            ptTemplateSuffix = ptTemplateSuffix,
+            cardColorZIndex = cardColorZIndex,
+            rarityHitbox = rarityHitbox,
         )
     }
 
@@ -625,12 +731,27 @@ object MseStyleParser {
         return match.groupValues[1].trim()
     }
 
+    private fun extractAllQuotedImageReferences(raw: String): List<String> =
+        QUOTED_IMAGE_REGEX.findAll(raw)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() && !it.contains('{') && !it.contains('}') }
+            .toList()
+
     private val NON_CARD_OVERLAY_BLACKLIST = listOf(
         "slice", "loyalty", "flash", "mask", "stamp", "holo",
-        "crown", "symbol", "icon", "watermark", "border", "overlay",
+        "crown", "symbol", "icon", "watermark", "overlay",
         "arrow", "blend", "foil", "sample", "pip", "mana",
-        "rare", "common", "uncommon", "mythic", "tombstone",
-        "snow_overlay", "shadow", "glow", "logo",
+        "tombstone", "snow_overlay", "shadow", "glow", "logo",
+    )
+
+    private val BORDER_OVERLAY_REGEX = Regex(
+        "(^|[_\\-/])borders?([_\\-.]|$)|black[_\\-]?border|white[_\\-]?border|silver[_\\-]?border|gold[_\\-]?border|border[_\\-]?mask",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val RARITY_SYMBOL_REGEX = Regex(
+        "^(?:set[_\\-]?|rarity[_\\-]?|symbol[_\\-]?)?(common|uncommon|rare|mythic|special|timeshifted|masterpiece)(?:[_\\-]?(?:symbol|icon|gem|rarity|set|small|large|\\d+))?\\.(png|jpg|jpeg|webp)$",
+        RegexOption.IGNORE_CASE,
     )
 
     private val PT_OVERLAY_REGEX = Regex(
@@ -646,9 +767,10 @@ object MseStyleParser {
     /**
      * Precise non-card overlay/icon/mask/symbol filename blacklist.
      * Rejects tiny overlays (`20slice.png`, `flashdot.png`, `loyalty.png`, `pt_box.png`,
-     * `holo_stamp.png`, `nyx_crown.png`, masks, stamps, symbols, card-back/sample images)
-     * while ALLOWING real full-card archetype frames (`wsaga.jpg`, `wmdfc.png`, `wadventure.jpg`,
-     * `wclass.png`, `wlevel.jpg`, `wnyx.jpg`, `wmutate.jpg`, `option.png`, `empty.png`).
+     * `holo_stamp.png`, `nyx_crown.png`, `black_border.png`, standalone rarity emblems, masks, stamps,
+     * symbols, card-back/sample images) while ALLOWING real full-card archetype frames
+     * (`wsaga.jpg`, `wmdfc.png`, `wadventure.jpg`, `borderless_wcard.png`, `wcard_borderless.png`,
+     * `mythic_frame_wcard.png`, `square_card.png`, `transparent_frame.png`, `option.png`, `empty.png`).
      */
     fun isBlacklistedNonCardAsset(filenameOrPath: String): Boolean {
         val fileNameOnly = filenameOrPath.substringAfterLast('/').lowercase()
@@ -656,6 +778,8 @@ object MseStyleParser {
         if (fileNameOnly.contains("back") && !fileNameOnly.contains("background")) return true
         if (PT_OVERLAY_REGEX.containsMatchIn(fileNameOnly)) return true
         if (DOT_BAR_OVERLAY_REGEX.containsMatchIn(fileNameOnly)) return true
+        if (!fileNameOnly.contains("borderless") && BORDER_OVERLAY_REGEX.containsMatchIn(fileNameOnly)) return true
+        if (RARITY_SYMBOL_REGEX.containsMatchIn(fileNameOnly)) return true
         return NON_CARD_OVERLAY_BLACKLIST.any { token -> fileNameOnly.contains(token) }
     }
 

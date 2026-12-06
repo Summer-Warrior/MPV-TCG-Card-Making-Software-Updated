@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -39,7 +41,9 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.MoreVert
@@ -51,7 +55,6 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -67,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,8 +79,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -106,25 +112,27 @@ import com.example.ui.theme.StatusConnected
 import com.example.ui.theme.StatusConnectedContainer
 import com.example.ui.theme.StatusOfflineAmber
 import java.io.File
+import kotlin.math.roundToInt
 
 private enum class MseWorkspaceTab(
     val labelRes: Int,
     val icon: ImageVector,
 ) {
     CARDS(R.string.tab_cards, Icons.Default.Style),
-    SET_INFO(R.string.tab_set_info, Icons.Default.Description),
     STYLE(R.string.tab_style, Icons.Default.Palette),
+    SET_INFO(R.string.tab_set_info, Icons.Default.Description),
     KEYWORDS(R.string.tab_keywords, Icons.Default.Bookmark),
     STATS(R.string.tab_stats, Icons.Default.BarChart),
 }
 
 /**
- * Main Set Window — Authentic 5-Tab Magic Set Editor Workspace.
+ * Main Set Window — Authentic Desktop Magic Set Editor 2 (MSE2) Workspace.
  *
- * Compact single-row Top App Bar:
- * - Back/Welcome (with unsaved-changes confirmation), Set Title + game • style subtitle
- * - Real Undo / Redo buttons, Save icon (with unsaved dot), Font Dropdown (TT), Bridge Status Dot, Overflow menu
- * - 5 authentic MSE tabs: Cards | Set Info | Style | Keywords | Stats
+ * Deduplicated 3-Tier Desktop Chrome + Bottom Status Bar:
+ * - Tier 1 (40dp): Window Title Bar (`←`, Set Title* — Magic Set Editor, Theme toggle, Bridge Dot, Overflow)
+ * - Tier 2 (36dp): Grouped Desktop Icon Toolbar (`Save | Undo | Redo` | `B | I | ★` | `+ | ⧉ | ✕` | `⊞ | TT | PNG | 1:1`)
+ * - Tier 3 (34dp): Folder-Style 5-Tab Bar (`Cards | Style | Set Info | Keywords | Stats`)
+ * - Bottom (24dp): Slim Desktop Status Bar (`Card X / N • Style • 100% (1:1 IRL) • Frame Source`)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -139,6 +147,7 @@ fun SetWorkspaceScreen(
     bridgeHealth: BridgeHealthState,
     renderState: CardRenderState,
     offlineFrame: ResolvedOfflineFrame?,
+    cachedSymbols: Map<String, File> = emptyMap(),
     discoveredGames: List<DiscoveredGame>,
     discoveredStyles: List<DiscoveredStyle>,
     catalogSyncState: CatalogSyncState,
@@ -153,6 +162,8 @@ fun SetWorkspaceScreen(
     onSaveSet: () -> Unit,
     onSaveSetAndClose: () -> Unit,
     onExportSetUri: (Uri) -> Unit,
+    onExportCardPngUri: (Uri) -> Unit = {},
+    onImportSetSymbolUri: (Uri) -> Unit = {},
     onLoadStyleUri: (Uri) -> Unit,
     onOpenBridgeSheet: () -> Unit,
     onOpenUpstreamSplits: () -> Unit,
@@ -209,6 +220,14 @@ fun SetWorkspaceScreen(
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var showFieldMapperDialog by remember { mutableStateOf(false) }
 
+    // Desktop MSE2 Workspace Interactive States
+    var showFieldGuides by rememberSaveable { mutableStateOf(false) }
+    var pendingFormatAction by remember { mutableStateOf<MseFormatAction?>(null) }
+    var liveZoomScale by remember { mutableFloatStateOf(1.0f) }
+    var snapToIrlTrigger by remember { mutableIntStateOf(0) }
+
+    val activeCard = archive.document.cards.getOrNull(activeCardIndex)
+
     val missingFontCount = remember(fonts) {
         fonts.count { it.detectedMissingInTemplate && !it.availability.isReady }
     }
@@ -224,10 +243,20 @@ fun SetWorkspaceScreen(
         resolveLocalFontFile(settings.selectedFontFamily)
     }
 
+    val embeddedSetSymbolBytes = remember(archive.document.setInfo.symbolFile, archive.embeddedBlobs) {
+        archive.document.setInfo.symbolFile?.let { archive.embeddedBlobs[it] }
+    }
+
     val exportSetLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri: Uri? ->
         if (uri != null) onExportSetUri(uri)
+    }
+
+    val exportCardPngLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/png"),
+    ) { uri: Uri? ->
+        if (uri != null) onExportCardPngUri(uri)
     }
 
     val loadStyleLauncher = rememberLauncherForActivityResult(
@@ -242,6 +271,14 @@ fun SetWorkspaceScreen(
         if (uri != null) onMergeExternalMseSetUri(uri, CardOrigin.ORIGINAL_OC_CARD)
     }
 
+    val launchExportPng = {
+        val safeName = (activeCard?.name?.trim()?.takeIf { it.isNotEmpty() } ?: "card_${activeCardIndex + 1}")
+            .replace(Regex("[^a-zA-Z0-9_-]+"), "_")
+            .trim('_')
+            .ifEmpty { "card_${activeCardIndex + 1}" }
+        exportCardPngLauncher.launch("$safeName.png")
+    }
+
     val handleBackNavigation = {
         if (hasUnsavedChanges) {
             showUnsavedDialog = true
@@ -253,147 +290,84 @@ fun SetWorkspaceScreen(
     BackHandler(onBack = handleBackNavigation)
 
     Column(modifier = modifier.fillMaxSize()) {
-        // ---- Compact Single-Row MSE Top App Bar ----
+        // ---- TIER 1: Slim Desktop Window Title Bar (40dp) ----
         Surface(
-            color = MaterialTheme.colorScheme.surface,
+            color = MaterialTheme.colorScheme.surfaceContainer,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .height(40.dp)
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
                     onClick = handleBackNavigation,
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(34.dp)
                         .testTag("workspace_back_button"),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back to Welcome Window",
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
 
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 4.dp),
+                        .padding(end = 6.dp),
                 ) {
+                    val dirtyStar = if (hasUnsavedChanges) "*" else ""
                     Text(
-                        text = archive.document.setTitle,
-                        style = MaterialTheme.typography.titleSmall,
+                        text = "${archive.document.setTitle}$dirtyStar — Magic Set Editor",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "${MseTemplateCatalog.displayGameName(archive.document.game, discoveredGames)} • ${styleSpec.shortName}",
-                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                // Undo / Redo (Real Edit History Stack)
                 IconButton(
-                    onClick = onUndo,
-                    enabled = canUndo,
+                    onClick = { onToggleDarkTheme(!settings.darkTheme) },
                     modifier = Modifier
-                        .size(34.dp)
-                        .testTag("workspace_undo_button"),
+                        .size(32.dp)
+                        .testTag("workspace_theme_toggle"),
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Undo,
-                        contentDescription = "Undo",
-                        modifier = Modifier.size(18.dp),
+                        imageVector = if (settings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                        contentDescription = "Toggle Light/Dark Theme",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp),
                     )
                 }
 
-                IconButton(
-                    onClick = onRedo,
-                    enabled = canRedo,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .testTag("workspace_redo_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Redo,
-                        contentDescription = "Redo",
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-
-                // Save button with amber unsaved indicator dot
-                IconButton(
-                    onClick = onSaveSet,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .testTag("workspace_save_button"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Save,
-                            contentDescription = "Save set",
-                            tint = if (hasUnsavedChanges) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(18.dp),
-                        )
-                        if (hasUnsavedChanges) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 2.dp, y = (-2).dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(StatusOfflineAmber),
-                            )
-                        }
-                    }
-                }
-
-                // Font Picker Dropdown Trigger (TT)
-                IconButton(
-                    onClick = { showFontSheet = true },
-                    modifier = Modifier
-                        .size(34.dp)
-                        .testTag("workspace_font_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.TextFields,
-                        contentDescription = "Choose card font",
-                        tint = if (missingFontCount > 0) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-
-                // Compact Engine Status Dot
                 BridgeStatusDotButton(
                     healthState = bridgeHealth,
                     onClick = onOpenBridgeSheet,
                 )
 
-                // Overflow Menu
                 Box {
                     IconButton(
                         onClick = { showOverflowMenu = true },
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(32.dp)
                             .testTag("workspace_overflow_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
                             contentDescription = "More set options",
-                            modifier = Modifier.size(19.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
 
@@ -401,6 +375,14 @@ fun SetWorkspaceScreen(
                         expanded = showOverflowMenu,
                         onDismissRequest = { showOverflowMenu = false },
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("Export Card PNG…") },
+                            leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+                            onClick = {
+                                showOverflowMenu = false
+                                launchExportPng()
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("Export .mse-set…") },
                             leadingIcon = { Icon(Icons.Default.SaveAs, contentDescription = null) },
@@ -460,7 +442,7 @@ fun SetWorkspaceScreen(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text(if (settings.darkTheme) "Switch to Light Theme" else "Switch to Dark Theme") },
+                            text = { Text(if (settings.darkTheme) "Classic MSE Light Theme" else "Dark Drafting Theme") },
                             leadingIcon = {
                                 Icon(
                                     imageVector = if (settings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
@@ -502,7 +484,7 @@ fun SetWorkspaceScreen(
             }
         }
 
-        // ---- Authentic Desktop MSE2 Compact Icon Toolbar Strip ----
+        // ---- TIER 2: Grouped Desktop MSE2 Compact Icon Toolbar (36dp) ----
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             modifier = Modifier.fillMaxWidth(),
@@ -512,50 +494,128 @@ fun SetWorkspaceScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(35.dp)
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        .padding(horizontal = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    MseDesktopToolbarChip(
+                    // Group 1: Save | Undo | Redo
+                    MseDesktopIconButton(
+                        icon = Icons.Default.Save,
+                        contentDescription = "Save set",
+                        active = hasUnsavedChanges,
+                        showAmberDot = hasUnsavedChanges,
+                        onClick = onSaveSet,
+                        testTag = "workspace_save_button",
+                    )
+                    MseDesktopIconButton(
+                        icon = Icons.AutoMirrored.Filled.Undo,
+                        contentDescription = "Undo",
+                        enabled = canUndo,
+                        onClick = onUndo,
+                        testTag = "workspace_undo_button",
+                    )
+                    MseDesktopIconButton(
+                        icon = Icons.AutoMirrored.Filled.Redo,
+                        contentDescription = "Redo",
+                        enabled = canRedo,
+                        onClick = onRedo,
+                        testTag = "workspace_redo_button",
+                    )
+
+                    MseToolbarDivider()
+
+                    // Group 2: Text Formatting (B | I | ★ Symbol)
+                    MseDesktopGlyphButton(
+                        glyph = "B",
+                        contentDescription = "Bold",
+                        fontWeight = FontWeight.ExtraBold,
+                        onClick = {
+                            selectedTabIndex = MseWorkspaceTab.CARDS.ordinal
+                            pendingFormatAction = MseFormatAction.Bold
+                        },
+                        testTag = "mse_toolbar_bold",
+                    )
+                    MseDesktopGlyphButton(
+                        glyph = "I",
+                        contentDescription = "Italic",
+                        fontStyle = FontStyle.Italic,
+                        fontWeight = FontWeight.SemiBold,
+                        onClick = {
+                            selectedTabIndex = MseWorkspaceTab.CARDS.ordinal
+                            pendingFormatAction = MseFormatAction.Italic
+                        },
+                        testTag = "mse_toolbar_italic",
+                    )
+                    MseDesktopGlyphButton(
+                        glyph = "★",
+                        contentDescription = "Symbol Tag",
+                        fontWeight = FontWeight.Bold,
+                        onClick = {
+                            selectedTabIndex = MseWorkspaceTab.CARDS.ordinal
+                            pendingFormatAction = MseFormatAction.SymbolTag
+                        },
+                        testTag = "mse_toolbar_symbol",
+                    )
+
+                    MseToolbarDivider()
+
+                    // Group 3: Card CRUD (+ | ⧉ | ✕)
+                    MseDesktopIconButton(
                         icon = Icons.Default.AddBox,
-                        label = "Add Card",
+                        contentDescription = "Add Card",
                         onClick = {
                             selectedTabIndex = MseWorkspaceTab.CARDS.ordinal
                             onAddBlankCard()
                         },
                         testTag = "mse_toolbar_add_card",
                     )
-                    MseDesktopToolbarChip(
+                    MseDesktopIconButton(
                         icon = Icons.Default.ContentCopy,
-                        label = "Duplicate",
+                        contentDescription = "Duplicate Card",
                         enabled = archive.document.cards.isNotEmpty(),
                         onClick = { onDuplicateCard(activeCardIndex) },
                         testTag = "mse_toolbar_duplicate_card",
                     )
-                    MseDesktopToolbarChip(
+                    MseDesktopIconButton(
                         icon = Icons.Default.DeleteOutline,
-                        label = "Delete",
+                        contentDescription = "Delete Card",
                         enabled = archive.document.cards.size > 1,
                         onClick = { onDeleteCard(activeCardIndex) },
                         testTag = "mse_toolbar_delete_card",
                     )
-                    MseDesktopToolbarChip(
-                        icon = Icons.Default.TextFields,
-                        label = if (missingFontCount > 0) "Fonts ($missingFontCount)" else "Fonts",
-                        onClick = { showFontSheet = true },
-                        testTag = "mse_toolbar_fonts",
+
+                    MseToolbarDivider()
+
+                    // Group 4: Studio Tools (Field Guides | Fonts | Export PNG | 1:1 Scale)
+                    MseDesktopIconButton(
+                        icon = Icons.Default.GridOn,
+                        contentDescription = "Toggle Field Guides",
+                        active = showFieldGuides,
+                        onClick = { showFieldGuides = !showFieldGuides },
+                        testTag = "mse_toolbar_guides",
                     )
                     MseDesktopToolbarChip(
-                        icon = Icons.Default.Style,
-                        label = "Load Style",
-                        onClick = { loadStyleLauncher.launch(arrayOf("*/*")) },
-                        testTag = "mse_toolbar_load_style",
+                        icon = Icons.Default.TextFields,
+                        label = if (missingFontCount > 0) "TT ($missingFontCount)" else "TT",
+                        active = missingFontCount > 0,
+                        onClick = { showFontSheet = true },
+                        testTag = "workspace_font_button",
+                    )
+                    MseDesktopToolbarChip(
+                        icon = Icons.Default.Image,
+                        label = "PNG",
+                        onClick = launchExportPng,
+                        testTag = "mse_toolbar_export_png",
                     )
                     MseDesktopToolbarChip(
                         icon = Icons.Default.Tune,
-                        label = "1:1 Scale",
-                        onClick = { showCalibrationSheet = true },
+                        label = "1:1",
+                        onClick = {
+                            snapToIrlTrigger++
+                            showCalibrationSheet = true
+                        },
                         testTag = "mse_toolbar_scale",
                     )
                 }
@@ -563,7 +623,7 @@ fun SetWorkspaceScreen(
             }
         }
 
-        // ---- Authentic Desktop MSE2 Folder-Style 5-Tab Bar with Icons ----
+        // ---- TIER 3: Folder-Style 5-Tab Bar with Icons (34dp) ----
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier.fillMaxWidth(),
@@ -576,13 +636,13 @@ fun SetWorkspaceScreen(
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
                             .widthIn(min = minRowWidth)
-                            .padding(start = 6.dp, end = 6.dp, top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            .padding(start = 6.dp, end = 6.dp, top = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.Bottom,
                     ) {
                         MseWorkspaceTab.entries.forEachIndexed { index, tab ->
                             val selected = selectedTabIndex == index
-                            val tabShape = RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp)
+                            val tabShape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
                             Surface(
                                 shape = tabShape,
                                 color = if (selected) {
@@ -593,15 +653,15 @@ fun SetWorkspaceScreen(
                                 border = BorderStroke(
                                     width = 1.dp,
                                     color = if (selected) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+                                        MaterialTheme.colorScheme.outline
                                     } else {
                                         MaterialTheme.colorScheme.outlineVariant
                                     },
                                 ),
                                 modifier = Modifier
                                     .weight(1f, fill = false)
-                                    .height(if (selected) 36.dp else 33.dp)
-                                    .widthIn(min = 64.dp)
+                                    .height(if (selected) 33.dp else 30.dp)
+                                    .widthIn(min = 62.dp)
                                     .clip(tabShape)
                                     .clickable { selectedTabIndex = index }
                                     .testTag("workspace_tab_${tab.name.lowercase()}"),
@@ -619,11 +679,11 @@ fun SetWorkspaceScreen(
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(13.dp),
                                     )
                                     Text(
                                         text = stringResource(tab.labelRes),
-                                        fontSize = 11.5.sp,
+                                        fontSize = 11.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         color = if (selected) {
                                             MaterialTheme.colorScheme.primary
@@ -662,7 +722,7 @@ fun SetWorkspaceScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -670,11 +730,11 @@ fun SetWorkspaceScreen(
                         imageVector = Icons.Default.AccountTree,
                         contentDescription = "Split-Off Set Lineage",
                         tint = if (isIntact) StatusConnected else MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                     Text(
                         text = "Split from: ${splitOffManifest.parentOfficialSetName} • $preservedCanonNow/$expectedCanon Canon Kept",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -682,12 +742,12 @@ fun SetWorkspaceScreen(
                     )
                     FilledTonalButton(
                         onClick = { onCompareWithParentOfficialSet(splitOffManifest) },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         modifier = Modifier
-                            .height(30.dp)
+                            .height(26.dp)
                             .testTag("workspace_compare_parent_button"),
                     ) {
-                        Text("Compare vs. Parent", style = MaterialTheme.typography.labelSmall)
+                        Text("Compare", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -707,6 +767,7 @@ fun SetWorkspaceScreen(
                         activeDiscoveredStyle = activeDiscoveredStyle,
                         renderState = renderState,
                         offlineFrame = offlineFrame,
+                        cachedSymbols = cachedSymbols,
                         localSelectedFontFile = localSelectedFontFile,
                         showCalibrationSheet = showCalibrationSheet,
                         onDismissCalibrationSheet = { showCalibrationSheet = false },
@@ -727,13 +788,11 @@ fun SetWorkspaceScreen(
                         isDeviceOnline = isDeviceOnline,
                         onLoadLocalStyleUri = onLoadStyleUri,
                         onSyncFramesOnline = onSyncFramesOnline,
-                    )
-                }
-
-                MseWorkspaceTab.SET_INFO -> {
-                    SetInfoTabContent(
-                        setInfo = archive.document.setInfo,
-                        onUpdateSetInfo = onUpdateSetInfo,
+                        showFieldGuides = showFieldGuides,
+                        pendingFormatAction = pendingFormatAction,
+                        onFormatActionConsumed = { pendingFormatAction = null },
+                        onZoomScaleChanged = { liveZoomScale = it },
+                        snapToIrlTrigger = snapToIrlTrigger,
                     )
                 }
 
@@ -760,9 +819,19 @@ fun SetWorkspaceScreen(
                     )
                 }
 
+                MseWorkspaceTab.SET_INFO -> {
+                    SetInfoTabContent(
+                        setInfo = archive.document.setInfo,
+                        embeddedSymbolBytes = embeddedSetSymbolBytes,
+                        onUpdateSetInfo = onUpdateSetInfo,
+                        onImportSetSymbolUri = onImportSetSymbolUri,
+                    )
+                }
+
                 MseWorkspaceTab.KEYWORDS -> {
                     KeywordsTabContent(
                         keywords = archive.document.keywords,
+                        cards = archive.document.cards,
                         onAddKeyword = onAddKeyword,
                         onUpdateKeyword = onUpdateKeyword,
                         onDeleteKeyword = onDeleteKeyword,
@@ -788,6 +857,73 @@ fun SetWorkspaceScreen(
                             onBranchTelemetryCardVariant(cardId, cardName)
                             selectedTabIndex = MseWorkspaceTab.CARDS.ordinal
                         },
+                    )
+                }
+            }
+        }
+
+        // ---- Slim Bottom Desktop MSE2 Status Bar (24dp) ----
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("mse_bottom_status_bar"),
+        ) {
+            Column {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(23.dp)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    val cardCount = archive.document.cards.size
+                    val cardNum = if (cardCount > 0) activeCardIndex + 1 else 0
+                    Text(
+                        text = "Card $cardNum / $cardCount • ${styleSpec.shortName}",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    val zoomPct = (liveZoomScale * 100f).roundToInt()
+                    Text(
+                        text = "$zoomPct% (1:1 IRL)",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .clickable { snapToIrlTrigger++ }
+                            .padding(horizontal = 6.dp),
+                    )
+
+                    val (sourceLabel, sourceColor) = when {
+                        renderState is CardRenderState.Rendered -> "Bridge Online" to StatusConnected
+                        offlineFrame?.isLoading == true -> "Loading Frame…" to MaterialTheme.colorScheme.primary
+                        offlineFrame?.isFallbackFrame == true -> "M15 Fallback" to StatusOfflineAmber
+                        offlineFrame?.activeVariant != null -> "Cached Frame" to StatusConnected
+                        else -> "No Frame" to StatusOfflineAmber
+                    }
+                    Text(
+                        text = sourceLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = sourceColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .clickable {
+                                if (offlineFrame?.activeVariant == null && isDeviceOnline) {
+                                    onSyncFramesOnline()
+                                } else {
+                                    showCalibrationSheet = true
+                                }
+                            }
+                            .padding(horizontal = 4.dp),
                     )
                 }
             }
@@ -859,36 +995,132 @@ fun SetWorkspaceScreen(
 }
 
 @Composable
-private fun MseDesktopToolbarChip(
+private fun MseToolbarDivider() {
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 2.dp)
+            .width(1.dp)
+            .height(20.dp)
+            .background(MaterialTheme.colorScheme.outlineVariant),
+    )
+}
+
+@Composable
+private fun MseDesktopIconButton(
     icon: ImageVector,
-    label: String,
+    contentDescription: String,
     enabled: Boolean = true,
+    active: Boolean = false,
+    showAmberDot: Boolean = false,
     onClick: () -> Unit,
     testTag: String,
 ) {
     Surface(
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(3.dp),
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = Modifier
+            .size(28.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .testTag(testTag),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = when {
+                    !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                    active -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+                modifier = Modifier.size(16.dp),
+            )
+            if (showAmberDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-3).dp, y = 3.dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(StatusOfflineAmber),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MseDesktopGlyphButton(
+    glyph: String,
+    contentDescription: String,
+    fontWeight: FontWeight = FontWeight.Bold,
+    fontStyle: FontStyle = FontStyle.Normal,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Surface(
+        shape = RoundedCornerShape(3.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
+            .size(28.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = glyph,
+                fontSize = 12.sp,
+                fontWeight = fontWeight,
+                fontStyle = fontStyle,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MseDesktopToolbarChip(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean = true,
+    active: Boolean = false,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Surface(
+        shape = RoundedCornerShape(3.dp),
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = Modifier
+            .height(28.dp)
+            .clip(RoundedCornerShape(3.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(13.dp),
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                 maxLines = 1,
             )

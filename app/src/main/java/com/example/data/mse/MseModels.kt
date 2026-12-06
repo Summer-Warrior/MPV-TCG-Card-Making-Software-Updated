@@ -31,6 +31,8 @@ data class MseSetInfo(
     val setCode: String = "",
     val language: String = "EN",
     val borderColor: String = "rgb(0,0,0)",
+    val automaticCardNumbers: Boolean = true,
+    val symbolFile: String? = null,
 )
 
 data class MseKeywordView(
@@ -69,6 +71,7 @@ data class MseSetDocument(
                 ?.firstOrNull { it.key == key }
                 ?.textValue
                 ?: ""
+            val autoNumRaw = prop("automatic card numbers").trim().lowercase()
             return MseSetInfo(
                 title = prop("title"),
                 description = prop("description"),
@@ -77,6 +80,8 @@ data class MseSetDocument(
                 setCode = prop("set code"),
                 language = prop("set language").ifBlank { "EN" },
                 borderColor = prop("border color").ifBlank { "rgb(0,0,0)" },
+                automaticCardNumbers = autoNumRaw != "no" && autoNumRaw != "false",
+                symbolFile = prop("symbol").trim().takeIf { it.isNotEmpty() },
             )
         }
 
@@ -174,6 +179,10 @@ data class MseSetDocument(
         upsert("set code", updatedInfo.setCode)
         upsert("set language", updatedInfo.language)
         upsert("border color", updatedInfo.borderColor)
+        upsert("automatic card numbers", if (updatedInfo.automaticCardNumbers) "yes" else "no")
+        if (!updatedInfo.symbolFile.isNullOrBlank()) {
+            upsert("symbol", updatedInfo.symbolFile)
+        }
 
         val newBlock = existingBlock.copy(children = children)
         if (idx >= 0) {
@@ -442,7 +451,7 @@ data class MseSetDocument(
             .filterIsInstance<MseLineNode.Entry>()
             .filter { !it.isBlock }
             .forEach { entry ->
-                result[entry.key] = entry.textValue
+                result[entry.key.lowercase()] = entry.textValue
             }
         return result
     }
@@ -663,6 +672,12 @@ data class MseStyleSpec(
     val ptBoxImages: Map<String, String> = emptyMap(),
     val symbolFontPackage: String? = null,
     val includeFiles: List<String> = emptyList(),
+    val cardTemplatePrefix: String? = null,
+    val cardTemplateSuffix: String? = null,
+    val ptTemplatePrefix: String? = null,
+    val ptTemplateSuffix: String? = null,
+    val cardColorZIndex: Int = 0,
+    val rarityHitbox: MseHitbox? = null,
 ) {
     val isLandscape: Boolean get() = cardWidthPx > cardHeightPx
     val artHitbox: MseHitbox?

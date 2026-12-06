@@ -184,6 +184,12 @@ data class DiscoveredStyle(
     @Json(name = "pt_box_images") val ptBoxImages: Map<String, String> = emptyMap(),
     @Json(name = "symbol_font_package") val symbolFontPackage: String? = null,
     @Json(name = "include_files") val includeFiles: List<String> = emptyList(),
+    @Json(name = "card_template_prefix") val cardTemplatePrefix: String? = null,
+    @Json(name = "card_template_suffix") val cardTemplateSuffix: String? = null,
+    @Json(name = "pt_template_prefix") val ptTemplatePrefix: String? = null,
+    @Json(name = "pt_template_suffix") val ptTemplateSuffix: String? = null,
+    @Json(name = "card_color_z_index") val cardColorZIndex: Int = 0,
+    @Json(name = "rarity_hitbox") val rarityHitbox: MseHitboxRecord? = null,
 ) {
     val displayName: String get() = shortName.ifBlank { fullName.ifBlank { stylesheetId } }
 
@@ -218,6 +224,12 @@ data class DiscoveredStyle(
         ptBoxImages = ptBoxImages,
         symbolFontPackage = symbolFontPackage,
         includeFiles = includeFiles,
+        cardTemplatePrefix = cardTemplatePrefix,
+        cardTemplateSuffix = cardTemplateSuffix,
+        ptTemplatePrefix = ptTemplatePrefix,
+        ptTemplateSuffix = ptTemplateSuffix,
+        cardColorZIndex = cardColorZIndex,
+        rarityHitbox = rarityHitbox?.toDomain(),
     )
 }
 
@@ -291,6 +303,7 @@ data class FrameVariantOption(
     val localFilePath: String? = null,
     val ptBoxImageUrl: String? = null,
     val ptBoxLocalFilePath: String? = null,
+    val isFallback: Boolean = false,
 ) {
     val isDarkFrame: Boolean get() = avgLuminance < 0.44f
 }
@@ -300,6 +313,7 @@ data class ResolvedOfflineFrame(
     val variants: List<FrameVariantOption>,
     val activeVariantKey: String?,
     val isLoading: Boolean = false,
+    val isFallbackFrame: Boolean = false,
 ) {
     val activeVariant: FrameVariantOption?
         get() = variants.firstOrNull { it.key == activeVariantKey } ?: variants.firstOrNull()

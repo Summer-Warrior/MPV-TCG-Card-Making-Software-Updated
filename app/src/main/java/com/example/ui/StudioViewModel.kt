@@ -145,6 +145,11 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
     private val _offlineFrame = MutableStateFlow<ResolvedOfflineFrame?>(null)
     val offlineFrame: StateFlow<ResolvedOfflineFrame?> = _offlineFrame.asStateFlow()
 
+    private val _cachedSymbols = MutableStateFlow<Map<String, File>>(
+        container.mseTemplateCatalogRepository.loadCachedMagicSymbolsSync()
+    )
+    val cachedSymbols: StateFlow<Map<String, File>> = _cachedSymbols.asStateFlow()
+
     private val _bridgeTemplates = MutableStateFlow<List<BridgeTemplateDto>>(emptyList())
     val bridgeTemplates: StateFlow<List<BridgeTemplateDto>> = _bridgeTemplates.asStateFlow()
 
@@ -328,15 +333,21 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 style = targetStyle,
                 allowNetwork = true,
             )
+            if (gameId.equals("magic", ignoreCase = true)) {
+                val symbols = container.mseTemplateCatalogRepository.ensureMagicSymbolAssetsCached(allowNetwork = true)
+                if (symbols.isNotEmpty()) _cachedSymbols.value = symbols
+            }
             val inferredKey = inferActiveVariantKeyForCurrentCard(variants)
             _offlineFrame.value = ResolvedOfflineFrame(
                 styleKey = styleKey,
                 variants = variants,
                 activeVariantKey = inferredKey,
                 isLoading = false,
+                isFallbackFrame = variants.any { it.isFallback },
             )
             if (variants.isNotEmpty()) {
-                _messages.tryEmit("Cached ${variants.size} real card frame(s) locally for 100% offline use.")
+                val suffix = if (variants.any { it.isFallback }) " (M15 fallback frame)" else ""
+                _messages.tryEmit("Cached ${variants.size} real card frame(s)$suffix locally for 100% offline use.")
             } else {
                 _messages.tryEmit("No card base-frame images found upstream for '${targetStyle.displayName}'. Import a local .mse-style ZIP instead.")
             }
@@ -380,7 +391,12 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                     variants = cachedLocal,
                     activeVariantKey = inferredKey,
                     isLoading = false,
+                    isFallbackFrame = cachedLocal.any { it.isFallback },
                 )
+                if (allowNetwork && gameId.equals("magic", ignoreCase = true) && _cachedSymbols.value.size < 6) {
+                    val symbols = container.mseTemplateCatalogRepository.ensureMagicSymbolAssetsCached(allowNetwork = true)
+                    if (symbols.isNotEmpty()) _cachedSymbols.value = symbols
+                }
                 return@launch
             }
             if (!allowNetwork) {
@@ -389,6 +405,7 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                     variants = emptyList(),
                     activeVariantKey = null,
                     isLoading = false,
+                    isFallbackFrame = false,
                 )
                 return@launch
             }
@@ -412,17 +429,23 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
                 variants = emptyList(),
                 activeVariantKey = null,
                 isLoading = true,
+                isFallbackFrame = false,
             )
             val variants = container.mseTemplateCatalogRepository.resolveOfflineFrameVariants(
                 style = effectiveStyle,
                 allowNetwork = true,
             )
+            if (gameId.equals("magic", ignoreCase = true) && _cachedSymbols.value.size < 6) {
+                val symbols = container.mseTemplateCatalogRepository.ensureMagicSymbolAssetsCached(allowNetwork = true)
+                if (symbols.isNotEmpty()) _cachedSymbols.value = symbols
+            }
             val inferredKey = inferActiveVariantKeyForCurrentCard(variants)
             _offlineFrame.value = ResolvedOfflineFrame(
                 styleKey = styleKey,
                 variants = variants,
                 activeVariantKey = inferredKey,
                 isLoading = false,
+                isFallbackFrame = variants.any { it.isFallback },
             )
         }
     }
@@ -972,6 +995,42 @@ class StudioViewModel(private val container: AppContainer) : ViewModel() {
             container.mseWorkspaceRepository.exportSetToUri(uri)
                 .onSuccess { _messages.tryEmit("Saved .mse-set file.") }
                 .onFailure { _messages.tryEmit("Save failed: ${it.message}") }
+        }
+    }
+
+    fun exportActiveCardPngToUri(uri: Uri) {
+        viewModelScope.launch {
+            val bridgeBitmap = (renderState.value as? CardRenderState.Rendered)?.bitmap
+            val selectedFont = settings.value.selectedFontFamily
+            val localFont = resolveLocalFontFile(selectedFont)
+            container.mseWorkspaceRepository.exportCardPngToUri(
+                uri = uri,
+                bridgeBitmap = bridgeBitmap,
+                cardIndex = activeCardIndex.value,
+                variant = _offlineFrame.value?.activeVariant,
+                cachedSymbols = _cachedSymbols.value,
+                localFontFile = localFont,
+            ).onSuccess { (w, h) ->
+                val mode = if (bridgeBitmap != null) "MSE Bridge" else "Offline Compositor"
+                _messages.tryEmit("Exported card PNG (${w}×${h} via $mode).")
+            }.onFailure { err ->
+                _messages.tryEmit("PNG export failed: ${err.message}")
+            }
+        }
+    }
+
+    fun importSetSymbolUri(uri: Uri) {
+        viewModelScope.launch {
+            container.mseWorkspaceRepository.importSetSymbolFromUri(uri)
+                .onSuccess {
+                    _messages.tryEmit("Embedded custom set symbol PNG into .mse-set archive.")
+                    if (_bridgeHealth.value is BridgeHealthState.Online) {
+                        requestBridgeRender()
+                    }
+                }
+                .onFailure { err ->
+                    _messages.tryEmit("Set symbol import failed: ${err.message}")
+                }
         }
     }
 

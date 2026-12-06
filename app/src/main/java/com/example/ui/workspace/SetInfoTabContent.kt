@@ -1,6 +1,11 @@
 package com.example.ui.workspace
 
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,8 +15,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,9 +27,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,6 +46,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -56,13 +70,16 @@ private val BORDER_COLOR_PRESETS = listOf(
 
 /**
  * Authentic Desktop Magic Set Editor 2 `Set Info` Tab:
- * Compact 2-column inspector table (`Label` | `Value`) with hairline dividers and
- * border color swatch picker, writing losslessly directly into the `.mse-set` `set info:` block.
+ * Compact 2-column inspector table (`Label` | `Value`) with hairline dividers,
+ * Set Symbol preview (Common / Uncommon / Rare / Mythic + custom PNG import),
+ * Automatic Card Numbers toggle, and border color swatch picker.
  */
 @Composable
 fun SetInfoTabContent(
     setInfo: MseSetInfo,
+    embeddedSymbolBytes: ByteArray? = null,
     onUpdateSetInfo: (MseSetInfo) -> Unit,
+    onImportSetSymbolUri: (Uri) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var title by remember(setInfo.title) { mutableStateOf(setInfo.title) }
@@ -72,6 +89,21 @@ fun SetInfoTabContent(
     var setCode by remember(setInfo.setCode) { mutableStateOf(setInfo.setCode) }
     var language by remember(setInfo.language) { mutableStateOf(setInfo.language) }
     var borderColor by remember(setInfo.borderColor) { mutableStateOf(setInfo.borderColor) }
+    var automaticCardNumbers by remember(setInfo.automaticCardNumbers) {
+        mutableStateOf(setInfo.automaticCardNumbers)
+    }
+
+    val symbolBitmap = remember(embeddedSymbolBytes) {
+        embeddedSymbolBytes?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+    }
+
+    val importSymbolLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) onImportSetSymbolUri(uri)
+    }
 
     fun pushUpdate(
         t: String = title,
@@ -81,6 +113,7 @@ fun SetInfoTabContent(
         sc: String = setCode,
         lang: String = language,
         bc: String = borderColor,
+        autoNum: Boolean = automaticCardNumbers,
     ) {
         onUpdateSetInfo(
             MseSetInfo(
@@ -91,6 +124,8 @@ fun SetInfoTabContent(
                 setCode = sc,
                 language = lang,
                 borderColor = bc,
+                automaticCardNumbers = autoNum,
+                symbolFile = setInfo.symbolFile,
             )
         )
     }
@@ -198,6 +233,131 @@ fun SetInfoTabContent(
                         },
                         testTag = "set_info_copyright",
                     )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    // ---- Set Symbol Preview Row (Common / Uncommon / Rare / Mythic + Import PNG) ----
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Set Symbol",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.width(92.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (symbolBitmap != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Image(
+                                            bitmap = symbolBitmap,
+                                            contentDescription = "Custom set symbol",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(3.dp),
+                                        )
+                                    }
+                                }
+                                listOf(
+                                    "common" to "C",
+                                    "uncommon" to "U",
+                                    "rare" to "R",
+                                    "mythic rare" to "M",
+                                ).forEach { (rar, shortLabel) ->
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        MseRarityEmblemBadge(
+                                            rarity = rar,
+                                            sizeDp = 20.dp,
+                                        )
+                                        Text(
+                                            text = shortLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.weight(1f))
+                                OutlinedButton(
+                                    onClick = { importSymbolLauncher.launch(arrayOf("image/*")) },
+                                    shape = RoundedCornerShape(4.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .testTag("set_info_import_symbol_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Image,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (symbolBitmap != null) "Replace PNG" else "Import PNG",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                            if (!setInfo.symbolFile.isNullOrBlank()) {
+                                Text(
+                                    text = "Embedded archive symbol: ${setInfo.symbolFile}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    // ---- Automatic Card Numbers Toggle ----
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Automatic Card Numbers",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Auto-number collector numbers (001/N) in .mse-set export",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = automaticCardNumbers,
+                            onCheckedChange = { checked ->
+                                automaticCardNumbers = checked
+                                pushUpdate(autoNum = checked)
+                            },
+                            modifier = Modifier.testTag("set_info_auto_card_numbers"),
+                        )
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
                     // Border Color Row with Swatches + Custom RGB

@@ -36,12 +36,27 @@ val OnStudioErrorContainer = Color(0xFFFFDADA)
 val StudioTextPrimary = Color(0xFFECEFF4)
 val StudioTextMuted = Color(0xFF9BA4B5)
 
-// Archival Light Slate Palette (Optional Light Mode)
-val LightBg = Color(0xFFF5F4F0)
-val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceHigh = Color(0xFFECEAE3)
-val LightSurfaceHighest = Color(0xFFE2DFD6)
-val LightOutline = Color(0xFFC8C4B8)
+// Dark Drafting Mat (contrasts cleanly with black-bordered cards)
+val MseDarkCanvasMat = Color(0xFF262B36)
+
+// Classic Desktop MSE2 Silver-Gray Light Palette
+val MseLightChrome = Color(0xFFE6E9EF)
+val MseLightPanel = Color(0xFFFFFFFF)
+val MseLightZebra = Color(0xFFF5F7FA)
+val MseLightHeader = Color(0xFFDCE1EA)
+val MseLightCanvasMat = Color(0xFFC9CFD9)
+val MseLightBevelBorder = Color(0xFFB5BCC9)
+val MseLightSubtleBorder = Color(0xFFD0D6E2)
+val MseLightSteelBlue = Color(0xFF2667B0)
+val MseLightSteelContainer = Color(0xFFD8E8FA)
+val MseLightOnSteelContainer = Color(0xFF0E2C4F)
+
+// Archival Light Slate Palette (Preserved aliases)
+val LightBg = MseLightChrome
+val LightSurface = MseLightPanel
+val LightSurfaceHigh = MseLightHeader
+val LightSurfaceHighest = MseLightCanvasMat
+val LightOutline = MseLightBevelBorder
 
 val LightGold = Color(0xFF8F630F)
 val LightGoldContainer = Color(0xFFFEE5B4)
@@ -60,7 +75,7 @@ val LightError = Color(0xFFBA2B31)
 val LightErrorContainer = Color(0xFFFFDAD9)
 
 val LightTextPrimary = Color(0xFF181C22)
-val LightTextMuted = Color(0xFF5A6270)
+val LightTextMuted = Color(0xFF4F5766)
 
 // DataEditorX Dark IDE & Card Database Palette (Card Coding Workbench)
 val DexDarkBg = Color(0xFF0A0F15)

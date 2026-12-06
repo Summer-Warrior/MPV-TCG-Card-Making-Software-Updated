@@ -2,16 +2,16 @@ package com.example.ui.workspace
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,10 +20,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FormatBold
-import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,43 +31,158 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.data.mse.MseCardView
 import com.example.ui.editor.CardFieldEditTarget
+import java.io.File
+
+/**
+ * Formatting actions triggered either by the top Desktop MSE2 Toolbar (`B` / `I` / `★`)
+ * or by the inline field editor micro-toolbar.
+ */
+sealed class MseFormatAction {
+    data object Bold : MseFormatAction()
+    data object Italic : MseFormatAction()
+    data object SymbolTag : MseFormatAction()
+    data object CardNameToken : MseFormatAction()
+    data class InsertMana(val token: String, val isCostField: Boolean = false) : MseFormatAction()
+}
+
+/**
+ * Pure selection-wrapping & caret-insertion transform for MSE inline markup tags (`<b>`, `<i>`,
+ * `<sym>`, `~`, and mana tokens).
+ *
+ * - If a text range is selected (`"Flying"`), wraps the selection (`"<b>Flying</b>"`) and places
+ *   the caret immediately after the closing tag.
+ * - If the caret is collapsed, inserts paired tags (`"<b></b>"`) and places the caret right inside
+ *   the tag pair (`<b>|</b>`) so the user can type immediately.
+ */
+internal fun applyMseFormatToTextFieldValue(
+    tfv: TextFieldValue,
+    action: MseFormatAction,
+): TextFieldValue {
+    val text = tfv.text
+    val start = tfv.selection.min.coerceIn(0, text.length)
+    val end = tfv.selection.max.coerceIn(start, text.length)
+    val before = text.substring(0, start)
+    val selected = text.substring(start, end)
+    val after = text.substring(end)
+
+    return when (action) {
+        MseFormatAction.Bold -> wrapWithTag(before, selected, after, "<b>", "</b>")
+        MseFormatAction.Italic -> wrapWithTag(before, selected, after, "<i>", "</i>")
+        MseFormatAction.SymbolTag -> wrapWithTag(before, selected, after, "<sym>", "</sym>")
+        MseFormatAction.CardNameToken -> {
+            val inserted = "~"
+            val updated = before + inserted + after
+            val cursor = before.length + inserted.length
+            TextFieldValue(text = updated, selection = TextRange(cursor))
+        }
+        is MseFormatAction.InsertMana -> {
+            val cleanToken = action.token.trim().removePrefix("{").removeSuffix("}")
+            val inserted = if (action.isCostField) cleanToken else "{$cleanToken}"
+            val updated = before + inserted + after
+            val cursor = before.length + inserted.length
+            TextFieldValue(text = updated, selection = TextRange(cursor))
+        }
+    }
+}
+
+private fun wrapWithTag(
+    before: String,
+    selected: String,
+    after: String,
+    openTag: String,
+    closeTag: String,
+): TextFieldValue {
+    val updated = before + openTag + selected + closeTag + after
+    val cursor = if (selected.isEmpty()) {
+        before.length + openTag.length
+    } else {
+        before.length + openTag.length + selected.length + closeTag.length
+    }
+    return TextFieldValue(text = updated, selection = TextRange(cursor))
+}
 
 /**
  * Formats MSE inline markup cleanly into a Jetpack Compose [AnnotatedString]:
  * - Replaces `~` with [cardName] (or `CARDNAME` when blank).
  * - Renders `<i>...</i>` italic and `<b>...</b>` bold.
  * - Renders `<sym>...</sym>`, `{W}{U}{B}{R}{G}{C}{X}{T}{1}`, and raw casting-cost strings
- *   as clean color-tinted inline mana badges without leaking raw XML tags onto the card.
+ *   without leaking raw XML tags onto the card.
  * - Strips internal MSE XML helper tags (`<kw-a>`, `<atom-cardname>`, `<soft-line>`, etc.).
  */
 internal fun formatMseDisplayText(
     raw: String,
     cardName: String,
     isCastingCostField: Boolean = false,
-): AnnotatedString {
-    if (raw.isEmpty()) return AnnotatedString("")
+): AnnotatedString = formatMseDisplayTextInternal(
+    raw = raw,
+    cardName = cardName,
+    isCastingCostField = isCastingCostField,
+    useInlineContentPlaceholders = false,
+).first
+
+/**
+ * Variant for on-card rendering that emits Compose `InlineTextContent` placeholders (`mana_<TOKEN>`)
+ * so mana/tap symbols render as real cached upstream PNGs or crisp circular shadowed mana orbs.
+ */
+internal fun formatMseDisplayTextWithInlineSymbols(
+    raw: String,
+    cardName: String,
+    isCastingCostField: Boolean = false,
+): Pair<AnnotatedString, Set<String>> = formatMseDisplayTextInternal(
+    raw = raw,
+    cardName = cardName,
+    isCastingCostField = isCastingCostField,
+    useInlineContentPlaceholders = true,
+)
+
+private fun formatMseDisplayTextInternal(
+    raw: String,
+    cardName: String,
+    isCastingCostField: Boolean,
+    useInlineContentPlaceholders: Boolean,
+): Pair<AnnotatedString, Set<String>> {
+    if (raw.isEmpty()) return AnnotatedString("") to emptySet()
+    val referencedTokens = linkedSetOf<String>()
 
     if (isCastingCostField && !raw.contains('<') && !raw.contains('{')) {
-        return buildAnnotatedString {
-            appendFormattedManaSequence(raw.trim())
+        val annotated = buildAnnotatedString {
+            appendFormattedManaSequence(
+                sequence = raw.trim(),
+                useInlineContent = useInlineContentPlaceholders,
+                referencedTokens = referencedTokens,
+            )
         }
+        return annotated to referencedTokens
     }
 
     val safeCardName = cardName.ifBlank { "CARDNAME" }
@@ -77,7 +192,7 @@ internal fun formatMseDisplayText(
         .replace("<line>", "\n")
         .replace("</line>", "")
 
-    return buildAnnotatedString {
+    val annotated = buildAnnotatedString {
         var i = 0
         var boldDepth = 0
         var italicDepth = 0
@@ -108,12 +223,15 @@ internal fun formatMseDisplayText(
                         }
                         tagRaw == "/sym" || tagRaw == "/sym-auto" -> {
                             if (inSymTag) {
-                                appendFormattedManaSequence(symBuffer.toString())
+                                appendFormattedManaSequence(
+                                    sequence = symBuffer.toString(),
+                                    useInlineContent = useInlineContentPlaceholders,
+                                    referencedTokens = referencedTokens,
+                                )
                                 symBuffer.clear()
                                 inSymTag = false
                             }
                         }
-                        // Ignore other internal MSE tags like <kw-a>, <atom-cardname>, <nospellcheck>
                     }
                     i = closeIdx + 1
                     continue
@@ -132,7 +250,11 @@ internal fun formatMseDisplayText(
                 if (closeBrace in (i + 2)..(i + 6)) {
                     val token = expanded.substring(i + 1, closeBrace).trim()
                     if (token.isNotEmpty()) {
-                        appendSingleManaBadge(token)
+                        appendSingleManaBadge(
+                            rawToken = token,
+                            useInlineContent = useInlineContentPlaceholders,
+                            referencedTokens = referencedTokens,
+                        )
                         i = closeBrace + 1
                         continue
                     }
@@ -160,12 +282,21 @@ internal fun formatMseDisplayText(
         }
 
         if (inSymTag && symBuffer.isNotEmpty()) {
-            appendFormattedManaSequence(symBuffer.toString())
+            appendFormattedManaSequence(
+                sequence = symBuffer.toString(),
+                useInlineContent = useInlineContentPlaceholders,
+                referencedTokens = referencedTokens,
+            )
         }
     }
+    return annotated to referencedTokens
 }
 
-private fun AnnotatedString.Builder.appendFormattedManaSequence(sequence: String) {
+private fun AnnotatedString.Builder.appendFormattedManaSequence(
+    sequence: String,
+    useInlineContent: Boolean,
+    referencedTokens: MutableSet<String>,
+) {
     val cleaned = sequence.trim()
     if (cleaned.isEmpty()) return
     var i = 0
@@ -179,7 +310,7 @@ private fun AnnotatedString.Builder.appendFormattedManaSequence(sequence: String
             ch == '{' -> {
                 val end = cleaned.indexOf('}', i + 1)
                 if (end > i + 1) {
-                    appendSingleManaBadge(cleaned.substring(i + 1, end))
+                    appendSingleManaBadge(cleaned.substring(i + 1, end), useInlineContent, referencedTokens)
                     i = end + 1
                 } else {
                     i++
@@ -188,45 +319,115 @@ private fun AnnotatedString.Builder.appendFormattedManaSequence(sequence: String
             ch.isDigit() -> {
                 val start = i
                 while (i < cleaned.length && cleaned[i].isDigit()) i++
-                appendSingleManaBadge(cleaned.substring(start, i))
+                appendSingleManaBadge(cleaned.substring(start, i), useInlineContent, referencedTokens)
             }
             i + 2 < cleaned.length && cleaned[i + 1] == '/' -> {
-                appendSingleManaBadge(cleaned.substring(i, i + 3))
+                appendSingleManaBadge(cleaned.substring(i, i + 3), useInlineContent, referencedTokens)
                 i += 3
             }
             else -> {
-                appendSingleManaBadge(ch.toString())
+                appendSingleManaBadge(ch.toString(), useInlineContent, referencedTokens)
                 i++
             }
         }
     }
 }
 
-private fun AnnotatedString.Builder.appendSingleManaBadge(rawToken: String) {
+private fun manaVisualSpec(token: String): Triple<Color, Color, String> = when (token) {
+    "W" -> Triple(Color(0xFFF6F1D5), Color(0xFF2B2412), "W")
+    "U" -> Triple(Color(0xFF9BD2F2), Color(0xFF0B2C4A), "U")
+    "B" -> Triple(Color(0xFFB5A9BE), Color(0xFF191220), "B")
+    "R" -> Triple(Color(0xFFF3A78E), Color(0xFF4B1209), "R")
+    "G" -> Triple(Color(0xFFA2D6B0), Color(0xFF0E341B), "G")
+    "C" -> Triple(Color(0xFFD2D5DC), Color(0xFF1F222A), "◇")
+    "T" -> Triple(Color(0xFFD8D5CC), Color(0xFF1F1E1A), "↻")
+    "Q" -> Triple(Color(0xFF343740), Color(0xFFF4F4F6), "↺")
+    "S" -> Triple(Color(0xFFD7ECF6), Color(0xFF15384B), "❄")
+    else -> Triple(Color(0xFFD4D0C8), Color(0xFF1C1C20), token)
+}
+
+private fun AnnotatedString.Builder.appendSingleManaBadge(
+    rawToken: String,
+    useInlineContent: Boolean,
+    referencedTokens: MutableSet<String>,
+) {
     val token = rawToken.trim().uppercase()
     if (token.isEmpty()) return
-    val (bg, fg, glyph) = when (token) {
-        "W" -> Triple(Color(0xFFF6F1D5), Color(0xFF2B2412), "W")
-        "U" -> Triple(Color(0xFF9BD2F2), Color(0xFF0B2C4A), "U")
-        "B" -> Triple(Color(0xFFB5A9BE), Color(0xFF191220), "B")
-        "R" -> Triple(Color(0xFFF3A78E), Color(0xFF4B1209), "R")
-        "G" -> Triple(Color(0xFFA2D6B0), Color(0xFF0E341B), "G")
-        "C" -> Triple(Color(0xFFD2D5DC), Color(0xFF1F222A), "◇")
-        "T" -> Triple(Color(0xFFD8D5CC), Color(0xFF1F1E1A), "↻")
-        "Q" -> Triple(Color(0xFF343740), Color(0xFFF4F4F6), "↺")
-        "S" -> Triple(Color(0xFFD7ECF6), Color(0xFF15384B), "❄")
-        else -> Triple(Color(0xFFD4D0C8), Color(0xFF1C1C20), token)
+    val (bg, fg, glyph) = manaVisualSpec(token)
+    if (useInlineContent) {
+        val inlineId = "mana_$token"
+        referencedTokens.add(token)
+        appendInlineContent(id = inlineId, alternateText = glyph)
+        append("\u200A")
+    } else {
+        withStyle(
+            SpanStyle(
+                background = bg,
+                color = fg,
+                fontWeight = FontWeight.Bold,
+            )
+        ) {
+            append("\u00A0$glyph\u00A0")
+        }
+        append("\u2009")
     }
-    withStyle(
-        SpanStyle(
-            background = bg,
-            color = fg,
-            fontWeight = FontWeight.Bold,
-        )
-    ) {
-        append("\u00A0$glyph\u00A0")
+}
+
+/**
+ * Builds Compose [InlineTextContent] map for mana/tap tokens:
+ * - Renders the real cached upstream MSE symbol PNG when present in [cachedSymbols].
+ * - Otherwise renders a crisp circular shadowed mana orb (never a blocky rectangular span).
+ */
+@Composable
+internal fun rememberMseInlineManaContent(
+    tokens: Set<String>,
+    cachedSymbols: Map<String, File>,
+    pipSizeSp: TextUnit,
+): Map<String, InlineTextContent> {
+    if (tokens.isEmpty()) return emptyMap()
+    val effectivePipSp = (pipSizeSp.value * 1.06f).coerceIn(9f, 19f).sp
+    return remember(tokens, cachedSymbols, effectivePipSp) {
+        tokens.associate { token ->
+            val symbolFile = cachedSymbols[token]?.takeIf { it.exists() }
+            val (bg, fg, glyph) = manaVisualSpec(token)
+            val widthSp = if (token.length >= 3) (effectivePipSp.value * 1.25f).sp else effectivePipSp
+            "mana_$token" to InlineTextContent(
+                placeholder = Placeholder(
+                    width = widthSp,
+                    height = effectivePipSp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                ),
+            ) {
+                if (symbolFile != null) {
+                    AsyncImage(
+                        model = symbolFile,
+                        contentDescription = token,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .shadow(1.dp, CircleShape, clip = false)
+                            .clip(CircleShape)
+                            .background(bg)
+                            .border(0.75.dp, Color(0xAA1A1A1F), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = glyph,
+                            fontSize = (effectivePipSp.value * (if (glyph.length > 1) 0.52f else 0.68f)).sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = fg,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
     }
-    append("\u2009")
 }
 
 internal fun parseHitboxColorOrNull(hex: String?): Color? {
@@ -276,7 +477,8 @@ private val MANA_QUICK_TOKENS = listOf("W", "U", "B", "R", "G", "1", "X", "T")
 /**
  * Live non-obscuring Desktop MSE2 Inline WYSIWYG Field Editor Dock.
  * Sits cleanly beneath the card stage so the card stays 100% visible and updates
- * immediately on every keystroke, with authentic MSE formatting controls (`B`, `I`, `<sym>`, `~`).
+ * immediately on every keystroke, with authentic MSE selection-wrapping formatting controls
+ * (`B`, `I`, `<sym>`, `~`) wired to both the inline strip and the top Desktop Toolbar.
  */
 @Composable
 fun MseInlineFieldEditorBar(
@@ -285,6 +487,8 @@ fun MseInlineFieldEditorBar(
     onSelectTarget: (CardFieldEditTarget) -> Unit,
     onUpdateCardFields: (Map<String, String?>) -> Unit,
     onDismiss: () -> Unit,
+    pendingFormatAction: MseFormatAction? = null,
+    onFormatActionConsumed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val activeKey = activeFieldKeyFromTarget(target)
@@ -383,11 +587,14 @@ fun MseInlineFieldEditorBar(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Row 2: Live Input Field(s) + MSE Formatting Strip (when applicable)
+            // Row 2: Live Input Field(s) + Selection-Wrapping MSE Formatting Strip
             when (target) {
                 is CardFieldEditTarget.TypeLine -> {
                     val superVal = card?.superType.orEmpty()
                     val subVal = card?.subType.orEmpty()
+                    LaunchedEffect(pendingFormatAction) {
+                        if (pendingFormatAction != null) onFormatActionConsumed()
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -422,6 +629,9 @@ fun MseInlineFieldEditorBar(
                 is CardFieldEditTarget.PowerToughness -> {
                     val powerVal = card?.power.orEmpty()
                     val toughVal = card?.toughness.orEmpty()
+                    LaunchedEffect(pendingFormatAction) {
+                        if (pendingFormatAction != null) onFormatActionConsumed()
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -458,12 +668,16 @@ fun MseInlineFieldEditorBar(
                     val key = target.fieldKey
                     val lower = key.lowercase()
                     val currentVal = card?.field(key).orEmpty()
+                    val isCostField = lower == "casting cost" || lower == "cost"
                     val isMultiLine = lower.contains("rule") || lower.contains("flavor") ||
                         lower == "text" || lower == "notes" || lower == "effect" || lower == "desc"
                     val showFormatBar = lower == "rule text" || lower == "flavor text" ||
-                        lower == "casting cost" || lower == "cost" || lower == "text"
+                        isCostField || lower == "text"
 
                     if (lower == "rarity") {
+                        LaunchedEffect(pendingFormatAction) {
+                            if (pendingFormatAction != null) onFormatActionConsumed()
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -497,6 +711,32 @@ fun MseInlineFieldEditorBar(
                             }
                         }
                     } else {
+                        var fieldTfv by remember(key, card?.index) {
+                            mutableStateOf(TextFieldValue(text = currentVal, selection = TextRange(currentVal.length)))
+                        }
+                        LaunchedEffect(currentVal) {
+                            if (currentVal != fieldTfv.text) {
+                                val clampedStart = fieldTfv.selection.start.coerceIn(0, currentVal.length)
+                                val clampedEnd = fieldTfv.selection.end.coerceIn(0, currentVal.length)
+                                fieldTfv = TextFieldValue(
+                                    text = currentVal,
+                                    selection = TextRange(clampedStart, clampedEnd),
+                                )
+                            }
+                        }
+
+                        fun dispatchFormat(action: MseFormatAction) {
+                            val next = applyMseFormatToTextFieldValue(fieldTfv, action)
+                            fieldTfv = next
+                            onUpdateCardFields(mapOf(key to next.text))
+                        }
+
+                        LaunchedEffect(pendingFormatAction) {
+                            val action = pendingFormatAction ?: return@LaunchedEffect
+                            dispatchFormat(action)
+                            onFormatActionConsumed()
+                        }
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -511,47 +751,55 @@ fun MseInlineFieldEditorBar(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    if (lower != "casting cost" && lower != "cost") {
+                                    if (!isCostField) {
                                         MseFormatMicroButton(
                                             label = "B",
                                             bold = true,
-                                            onClick = { onUpdateCardFields(mapOf(key to "$currentVal<b></b>")) },
+                                            onClick = { dispatchFormat(MseFormatAction.Bold) },
                                         )
                                         MseFormatMicroButton(
                                             label = "I",
                                             italic = true,
-                                            onClick = { onUpdateCardFields(mapOf(key to "$currentVal<i></i>")) },
+                                            onClick = { dispatchFormat(MseFormatAction.Italic) },
                                         )
                                         MseFormatMicroButton(
                                             label = "<sym>",
-                                            onClick = { onUpdateCardFields(mapOf(key to "$currentVal<sym></sym>")) },
+                                            onClick = { dispatchFormat(MseFormatAction.SymbolTag) },
                                         )
                                         MseFormatMicroButton(
                                             label = "~",
-                                            onClick = { onUpdateCardFields(mapOf(key to "$currentVal~")) },
+                                            onClick = { dispatchFormat(MseFormatAction.CardNameToken) },
                                         )
                                         Spacer(Modifier.width(4.dp))
                                     }
                                     MANA_QUICK_TOKENS.forEach { token ->
-                                        val insertion = if (lower == "casting cost" || lower == "cost") {
-                                            token
-                                        } else {
-                                            "{$token}"
-                                        }
                                         ManaTokenChip(
                                             token = token,
-                                            onClick = { onUpdateCardFields(mapOf(key to "$currentVal$insertion")) },
+                                            onClick = {
+                                                dispatchFormat(
+                                                    MseFormatAction.InsertMana(
+                                                        token = token,
+                                                        isCostField = isCostField,
+                                                    )
+                                                )
+                                            },
                                         )
                                     }
                                 }
                             }
 
-                            CompactDesktopInput(
+                            CompactDesktopTextFieldValueInput(
                                 label = key.replaceFirstChar { it.uppercase() },
-                                value = currentVal,
+                                value = fieldTfv,
                                 placeholder = "Enter $key…",
                                 singleLine = !isMultiLine,
-                                onValueChange = { onUpdateCardFields(mapOf(key to it)) },
+                                onValueChange = { updatedTfv ->
+                                    val changedText = updatedTfv.text != fieldTfv.text
+                                    fieldTfv = updatedTfv
+                                    if (changedText) {
+                                        onUpdateCardFields(mapOf(key to updatedTfv.text))
+                                    }
+                                },
                                 testTag = "inline_input_${lower.replace(' ', '_')}",
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -569,6 +817,39 @@ private fun CompactDesktopInput(
     value: String,
     placeholder: String,
     onValueChange: (String) -> Unit,
+    testTag: String,
+    singleLine: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    var tfv by remember(testTag) {
+        mutableStateOf(TextFieldValue(text = value, selection = TextRange(value.length)))
+    }
+    LaunchedEffect(value) {
+        if (value != tfv.text) {
+            tfv = TextFieldValue(text = value, selection = TextRange(value.length))
+        }
+    }
+    CompactDesktopTextFieldValueInput(
+        label = label,
+        value = tfv,
+        placeholder = placeholder,
+        onValueChange = { next ->
+            val textChanged = next.text != tfv.text
+            tfv = next
+            if (textChanged) onValueChange(next.text)
+        },
+        testTag = testTag,
+        singleLine = singleLine,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun CompactDesktopTextFieldValueInput(
+    label: String,
+    value: TextFieldValue,
+    placeholder: String,
+    onValueChange: (TextFieldValue) -> Unit,
     testTag: String,
     singleLine: Boolean = true,
     modifier: Modifier = Modifier,
@@ -598,7 +879,7 @@ private fun CompactDesktopInput(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
             ) {
-                if (value.isEmpty()) {
+                if (value.text.isEmpty()) {
                     Text(
                         text = placeholder,
                         style = MaterialTheme.typography.bodySmall,
@@ -668,6 +949,7 @@ private fun ManaTokenChip(
             .size(22.dp)
             .clip(CircleShape)
             .background(bg)
+            .border(0.75.dp, Color(0x881A1A1F), CircleShape)
             .clickable(onClick = onClick)
             .testTag("mana_chip_$token"),
         contentAlignment = Alignment.Center,

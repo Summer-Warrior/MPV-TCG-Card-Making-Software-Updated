@@ -320,29 +320,22 @@ fun WelcomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val lastSet = recentSets.firstOrNull()
-                    if (lastSet != null) {
-                        MseWelcomeGridTile(
-                            icon = Icons.Default.History,
-                            title = stringResource(R.string.welcome_open_last),
-                            subtitle = lastSet.title,
-                            emphasized = false,
-                            onClick = { onOpenRecentSet(lastSet) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("welcome_open_last_card"),
-                        )
-                    } else {
-                        MseWelcomeGridTile(
-                            icon = Icons.Default.Insights,
-                            title = "Usage Reports",
-                            subtitle = "Telemetry & playtests",
-                            emphasized = false,
-                            onClick = onOpenUsageReports,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("welcome_usage_reports_card"),
-                        )
-                    }
+                    MseWelcomeGridTile(
+                        icon = Icons.Default.History,
+                        title = stringResource(R.string.welcome_open_last),
+                        subtitle = lastSet?.title ?: "No recent set yet",
+                        emphasized = false,
+                        onClick = {
+                            if (lastSet != null) {
+                                onOpenRecentSet(lastSet)
+                            } else {
+                                openSetLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("welcome_open_last_card"),
+                    )
                     MseWelcomeGridTile(
                         icon = Icons.Default.CompareArrows,
                         title = "Official Sets",
@@ -354,77 +347,74 @@ fun WelcomeScreen(
                             .testTag("welcome_official_sets_card"),
                     )
                 }
+            }
+        }
 
-                if (recentSets.isNotEmpty()) {
-                    WelcomeActionCard(
+        // ---- Compact 2-Row Desktop Tool Bar (6 Tools) ----
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SecondaryToolTile(
+                        icon = Icons.Default.FontDownload,
+                        label = stringResource(R.string.tool_fonts),
+                        onClick = onOpenFontsManager,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("welcome_tool_fonts"),
+                    )
+                    SecondaryToolTile(
+                        icon = Icons.Default.CloudSync,
+                        label = stringResource(R.string.tool_upstream),
+                        badgeText = if (betaNewCount > 0) "$betaNewCount Beta" else null,
+                        onClick = onOpenUpstreamManager,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("welcome_tool_upstream"),
+                    )
+                    SecondaryToolTile(
+                        icon = Icons.Default.Terminal,
+                        label = stringResource(R.string.tool_bridge),
+                        onClick = onOpenBridgeSetup,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("welcome_tool_bridge"),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SecondaryToolTile(
                         icon = Icons.Default.Insights,
-                        title = stringResource(R.string.welcome_usage_reports_title),
-                        subtitle = stringResource(R.string.welcome_usage_reports_desc),
-                        emphasized = false,
+                        label = "Usage Reports",
                         onClick = onOpenUsageReports,
-                        modifier = Modifier.testTag("welcome_usage_reports_card"),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("welcome_usage_reports_card"),
+                    )
+                    SecondaryToolTile(
+                        icon = Icons.Default.Code,
+                        label = "DataEditorX",
+                        onClick = onSwitchToCardCoder,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("welcome_switch_to_coder"),
+                    )
+                    SecondaryToolTile(
+                        icon = Icons.Default.Hub,
+                        label = "Nexus Hub",
+                        badgeText = if (nexusLinkStatus != MutualLinkStatus.UNLINKED) nexusLinkStatus.displayLabel else null,
+                        onClick = onOpenNexusHub,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("welcome_tool_nexus_hub"),
                     )
                 }
             }
-        }
-
-        // ---- Secondary Tools Row ----
-        item {
-            Spacer(Modifier.height(2.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SecondaryToolTile(
-                    icon = Icons.Default.FontDownload,
-                    label = stringResource(R.string.tool_fonts),
-                    onClick = onOpenFontsManager,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("welcome_tool_fonts"),
-                )
-                SecondaryToolTile(
-                    icon = Icons.Default.CloudSync,
-                    label = stringResource(R.string.tool_upstream),
-                    badgeText = if (betaNewCount > 0) "$betaNewCount New Beta" else null,
-                    onClick = onOpenUpstreamManager,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("welcome_tool_upstream"),
-                )
-                SecondaryToolTile(
-                    icon = Icons.Default.Terminal,
-                    label = stringResource(R.string.tool_bridge),
-                    onClick = onOpenBridgeSetup,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("welcome_tool_bridge"),
-                )
-            }
-        }
-
-        // ---- Separate Workbench Switcher: Jump to DataEditorX Coding UI ----
-        item {
-            WelcomeActionCard(
-                icon = Icons.Default.Code,
-                title = "Switch to Coding Cards (DataEditorX UI)",
-                subtitle = "Open the dedicated offline DataEditorX card database, 21-digit registers & Lua workbench",
-                emphasized = false,
-                onClick = onSwitchToCardCoder,
-                modifier = Modifier.testTag("welcome_switch_to_coder"),
-            )
-        }
-
-        // ---- Nexus Master Hub Bidirectional Sync Card ----
-        item {
-            WelcomeActionCard(
-                icon = Icons.Default.Hub,
-                title = stringResource(R.string.nexus_hub_title),
-                subtitle = "${nexusLinkStatus.displayLabel} • Bidirectional GitHub Hub & Engine Sync",
-                emphasized = false,
-                onClick = onOpenNexusHub,
-                modifier = Modifier.testTag("welcome_tool_nexus_hub"),
-            )
         }
 
         // ---- Recent Sets Section (Strictly Real User Sets Only) ----
